@@ -19,24 +19,83 @@ the same operators as in Haskell:
 | `empty` | `empty()` |
 | `abduce` | `abduce()` |
 | `<*>` / `liftA2` | `lift2`, `clift2` |
+| `clustered` | `clustered` |
+
+## Two programs and their composition
+
+These are the two programs of the README of Transient, translated (`transient-core/examples/stream.rs`). Both do their work in the
+server, and the third line composes them, with the operator that composes alternatives (`<|>` in Haskell, `|` here).
+
+**A stream from every node of the cluster**: when `fire` is entered in the console, each known node sends ten "hello world"
+and this one prints them as they arrive.
+
+```haskell
+distribStream= do
+      local $ option "fire" "fire"
+      r <- clustered . local . choose $ repeat "hello world"
+      localIO $ print r
+```
 
 ```rust
-use transient_core::*;
-
-// asks for a name and then for the surnames, in a web page (examples/hello_web.rs)
-fn app() -> Cloud<()> {
+fn distrib_stream() -> Cloud<()> {
     cdo! {
-        minput::<(), _>("start", "Welcome");
-        let name = minput::<String, _>("name", "What is your name?");
-        let surnames = minput::<String, _>("surnames", format!("Hello {name}, what are your surnames?"));
-        moutput(&serde_json::json!({ "fullname": format!("{name} {surnames}") }))
+        local(option("fire", "fire"));
+        let r = clustered(local(choose(vec!["hello world".to_string(); 10])));
+        local_io(move || println!("{r}"))
     }
 }
+```
 
-fn main() {
-    let _: Result<(), String> = keep(init_node(app()));
+**A link in a page, and the server streams the Fibonacci numbers**: the server computes one per second, prints it, and
+sends it to the browser, which shows each one as it arrives (`threads(1, ..)` makes the numbers come out one at a time).
+
+```haskell
+webFib= onBrowser $ do
+    local . render $ wlink () (h1 "hello fibonacci numbers")
+    r <- atRemote $ do
+                r <- local . threads 1 . choose $ take 10 fibs
+                localIO $ print r
+                localIO $ threadDelay 1000000
+                return r
+    local . render . rawHtml $ (h2 r)
+```
+
+```rust
+fn web_fib() -> Cloud<()> {
+    cdo! {
+        minput::<(), _>("fib", "hello fibonacci numbers");
+        let n = local(threads(1, choose(fibs(10))));
+        local_io(move || {
+            println!("{n}");
+            thread::sleep(Duration::from_secs(1));
+        });
+        moutput(&json!({ "fib": n }))
+    }
 }
 ```
+
+**Both together, and the nodes that you add**: every part waits for its own event (a line in the console, a click in the page) and
+they do not disturb each other.
+
+```haskell
+main= keep . initNode $ inputNodes <|> webFib <|> distribStream
+```
+
+```rust
+fn main() {
+    let _: Result<(), String> = keep(init_node(input_nodes() | web_fib() | distrib_stream()));
+}
+```
+
+```bash
+cargo run --offline --example stream -- --start localhost:8000
+# open http://localhost:8000/ and click the link; type  fire  in the console
+cargo run --offline --example stream -- --start localhost:8001 --add localhost:8000 n    # another node: type fire here
+```
+
+In the original the page is built by the code that runs in the browser (`onBrowser`, `render`, `atRemote`; see Axiom). Here it
+is plain HTML, in `transient-core/examples/stream/static/`, that calls the endpoint; what the server does is the same. The original
+streams "hello world" without end (`repeat`); the example sends ten.
 
 * `Cloud<A>` is a computation that can go on in another node. What a `local` step gives is written to the log, so a node
   that dies can be restarted and the computation goes on from where it was (`job`, `collectc`, `endpoint`).
@@ -69,6 +128,7 @@ Each one is in `transient-core/examples`.
 
 | | |
 |---|---|
+| `stream` | The two programs above and their composition. |
 | `hello_web` | Two chained `minput` (name and surnames) and a page that follows the responses. |
 | `widgets` | The widgets of `axiom/tests/widgets.hs` (a person, radio buttons, check boxes, a select and a link) as endpoints, and a page that draws them. |
 | `web_demo` | Several `minput` programs: sessions, an applicative of inputs, a POST body, `collectc`. |

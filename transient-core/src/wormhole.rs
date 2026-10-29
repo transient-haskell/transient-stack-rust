@@ -205,6 +205,16 @@ pub fn run_at<A: Loggable + Clone + Send + Sync + 'static>(node: Node, proc: Clo
     wormhole(node, at_remote(proc))
 }
 
+/// Runs `proc` in all the known nodes, this one included, and gives each result as soon as a node produces it (`clustered`,
+/// which is `foldNodes (<|>) empty`). The original only takes the nodes with the same services; here a node has none.
+pub fn clustered<A: Loggable + Clone + Send + Sync + 'static>(proc: Cloud<A>) -> Cloud<A> {
+    loggedc(cdo! {
+        [proc]
+        let nodes = local(get_nodes());
+        nodes.into_iter().rev().fold(cempty(), |rest, node| run_at(node, proc.clone()) | rest)
+    })
+}
+
 /// `callTo` is `runAt`
 pub fn call_to<A: Loggable + Clone + Send + Sync + 'static>(node: Node, proc: Cloud<A>) -> Cloud<A> {
     run_at(node, proc)

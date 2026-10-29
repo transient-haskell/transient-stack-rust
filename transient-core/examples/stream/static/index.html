@@ -1,0 +1,62 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Fibonacci numbers</title>
+<style>
+  body { font-family: sans-serif; max-width: 34em; margin: 2em auto; padding: 0 1em; }
+  h2 { margin: .2em 0; }
+</style>
+</head>
+<body>
+<a href="#" id="link"><h1>hello fibonacci numbers</h1></a>
+<div id="numbers"></div>
+
+<script>
+// The server sends a message for each number (a JSON object); the response is chunked and stays open, so the numbers are
+// shown as they arrive. The messages come one after another: they are cut where the braces close.
+async function stream(path, onMessage) {
+  const reader = (await fetch(path)).body.getReader();
+  const decoder = new TextDecoder();
+  let pending = '';
+  for (;;) {
+    const { value, done } = await reader.read();
+    if (done) return;
+    pending += decoder.decode(value, { stream: true });
+    for (let end; (end = endOfMessage(pending)) > 0;) {
+      onMessage(JSON.parse(pending.slice(0, end)));
+      pending = pending.slice(end);
+    }
+  }
+}
+
+// the position where the first JSON object of the text ends, or 0 if it is not complete yet
+function endOfMessage(text) {
+  let depth = 0, inString = false;
+  for (let i = 0; i < text.length; i++) {
+    const c = text[i];
+    if (inString) { if (c === '\\') i++; else if (c === '"') inString = false; }
+    else if (c === '"') inString = true;
+    else if (c === '{') depth++;
+    else if (c === '}' && --depth === 0) return i + 1;
+  }
+  return 0;
+}
+
+document.getElementById('link').onclick = async event => {
+  event.preventDefault();
+  const numbers = document.getElementById('numbers');
+  numbers.textContent = '';
+  try {
+    await stream('/fib/u', message => {
+      const h = document.createElement('h2');
+      h.textContent = message.fib;
+      numbers.appendChild(h);
+    });
+  } catch (error) {
+    numbers.textContent = 'error: ' + error;
+  }
+};
+</script>
+</body>
+</html>
