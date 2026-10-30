@@ -21,10 +21,10 @@ the same operators as in Haskell:
 | `<*>` / `liftA2` | `lift2`, `clift2` |
 | `clustered` | `clustered` |
 
-## Two programs and their composition
+## A program and its composition
 
-These are the two programs of the README of Transient, translated (`transient-core/examples/stream.rs`). Both do their work in the
-server, and the third line composes them, with the operator that composes alternatives (`<|>` in Haskell, `|` here).
+A program of the README of Transient, translated (`transient-core/examples/stream.rs`). It works in the servers, and the last
+line composes it with the operator that composes alternatives (`<|>` in Haskell, `|` here).
 
 **A stream from every node of the cluster**: when `fire` is entered in the console, each known node sends ten "hello world"
 and this one prints them as they arrive.
@@ -34,6 +34,8 @@ distribStream= do
       local $ option "fire" "fire"
       r <- clustered . local . choose $ repeat "hello world"
       localIO $ print r
+
+main= keep $ initNode $ inputNodes <|> distribStream
 ```
 
 ```rust
@@ -44,58 +46,22 @@ fn distrib_stream() -> Cloud<()> {
         local_io(move || println!("{r}"))
     }
 }
-```
 
-**A link in a page, and the server streams the Fibonacci numbers**: the server computes one per second, prints it, and
-sends it to the browser, which shows each one as it arrives (`threads(1, ..)` makes the numbers come out one at a time).
-
-```haskell
-webFib= onBrowser $ do
-    local . render $ wlink () (h1 "hello fibonacci numbers")
-    r <- atRemote $ do
-                r <- local . threads 1 . choose $ take 10 fibs
-                localIO $ print r
-                localIO $ threadDelay 1000000
-                return r
-    local . render . rawHtml $ (h2 r)
-```
-
-```rust
-fn web_fib() -> Cloud<()> {
-    cdo! {
-        minput::<(), _>("fib", "hello fibonacci numbers");
-        let n = local(threads(1, choose(fibs(10))));
-        local_io(move || {
-            println!("{n}");
-            thread::sleep(Duration::from_secs(1));
-        });
-        moutput(&json!({ "fib": n }))
-    }
-}
-```
-
-**Both together, and the nodes that you add**: every part waits for its own event (a line in the console, a click in the page) and
-they do not disturb each other.
-
-```haskell
-main= keep . initNode $ inputNodes <|> webFib <|> distribStream
-```
-
-```rust
 fn main() {
-    let _: Result<(), String> = keep(init_node(input_nodes() | web_fib() | distrib_stream()));
+    let _: Result<(), String> = keep(init_node(input_nodes() | distrib_stream()));
 }
 ```
 
 ```bash
 cargo run --offline --example stream -- --start localhost:8000
-# open http://localhost:8000/ and click the link; type  fire  in the console
 cargo run --offline --example stream -- --start localhost:8001 --add localhost:8000 n    # another node: type fire here
 ```
 
-In the original the page is built by the code that runs in the browser (`onBrowser`, `render`, `atRemote`; see Axiom). Here it
-is plain HTML, in `transient-core/examples/stream/static/`, that calls the endpoint; what the server does is the same. The original
-streams "hello world" without end (`repeat`); the example sends ten.
+`inputNodes` lets the console add nodes (`add <host> <port> <y|n>`); `fire` is the other alternative. Each one waits for its own
+line and they do not disturb each other. The original streams "hello world" without end (`repeat`); the example sends ten.
+
+The other program of that README, `webFib`, is written with the widgets of Axiom (`onBrowser`, `render`, `wlink`), which run in the
+browser. It is not ported to Rust yet: see "What is not ported".
 
 * `Cloud<A>` is a computation that can go on in another node. What a `local` step gives is written to the log, so a node
   that dies can be restarted and the computation goes on from where it was (`job`, `collectc`, `endpoint`).
@@ -128,9 +94,9 @@ Each one is in `transient-core/examples`.
 
 | | |
 |---|---|
-| `stream` | The two programs above and their composition. |
+| `stream` | `distribStream` composed with `inputNodes`, in several nodes. |
+| `widgets` | The behaviour of the widgets of `axiom/tests/widgets.hs` (a person, radio buttons, check boxes, a select and a link) as endpoints of a server program (`minput`), and a page written by hand that draws them. It is **not** Axiom: nothing here renders a widget, the page only calls the endpoints. |
 | `hello_web` | Two chained `minput` (name and surnames) and a page that follows the responses. |
-| `widgets` | The widgets of `axiom/tests/widgets.hs` (a person, radio buttons, check boxes, a select and a link) as endpoints, and a page that draws them. |
 | `web_demo` | Several `minput` programs: sessions, an applicative of inputs, a POST body, `collectc`. |
 | `node_demo` | Programs of several nodes: calls, jobs, endpoints, ping. |
 | `bench`, `parallel_terms`, `console` | Small measurements and the console. |
@@ -145,7 +111,10 @@ one has none.
 
 ## What is not ported
 
-* TLS (nodes and HTTPS), WebSockets and the code that runs in the browser (Axiom). The Haskell side has them.
+* TLS (nodes and HTTPS) and WebSockets.
+* The code that runs in the browser: Axiom, the widgets (`onBrowser`, `render`, `wlink`...) that are composed with the rest of the
+  program. In Haskell it exists and runs in the browser, compiled to wasm (`transient-stack`, `axiom/tests/wasm`); in Rust it is the
+  next step. `minput` is not a substitute: it is for applications of the server, which the browser calls by REST.
 * `connect'` (exchange of the lists of nodes when a node is added), the node services, the REST `api` and `relay`.
 * `config` and `clear` of `Job.hs`.
 * The handlers of `SIGSEGV`, `SIGFPE`, `SIGILL` and `SIGABRT`; the ones of `SIGINT` and `SIGTERM` are ported.
