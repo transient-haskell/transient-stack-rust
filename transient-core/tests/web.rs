@@ -406,34 +406,6 @@ fn collectc_endpoint_after_it_survives_a_kill() {
     let _ = std::fs::remove_dir_all(dir);
 }
 
-/// `examples/widgets.rs`, the widgets of `axiom/tests/widgets.hs`: each one is an endpoint that can be used again and again,
-/// and an event in one does not touch the others
-#[test]
-fn the_widgets_answer_their_events_independently() {
-    let dir = tmp("widgets");
-    std::fs::create_dir_all(dir.join("static")).unwrap();
-    let port = free_port();
-    let (_n, rx) = spawn_demo("widgets", &dir, port, "widgets");
-    wait_line(&rx, "Run it");
-    std::thread::sleep(Duration::from_millis(800));
-    let body = |path: &str| get(port, path, None, 400).split("\r\n").find(|l| l.starts_with('{')).unwrap_or_default().to_string();
-    assert_eq!(body("person/Ana/30"), r#"{"age":30,"name":"Ana"}"#);
-    assert_eq!(body("radio/green"), r#"{"radio":"green"}"#);
-    assert_eq!(body("checks/%5B%22Red%22%2C%22Green%22%5D"), r#"{"checks":["Red","Green"]}"#);
-    assert_eq!(body("select/blue"), r#"{"select":"blue"}"#);
-    assert_eq!(body("hi/u"), r#"{"hi":"This link says Hi!"}"#);
-    // the same widget again, after the others
-    assert_eq!(body("person/Luis/41"), r#"{"age":41,"name":"Luis"}"#);
-    assert_eq!(body("radio/blue"), r#"{"radio":"blue"}"#);
-    // a cookie of another run names a session that this node does not have: it is ignored (before, nothing answered)
-    let stale = get(port, "person/Eva/22", Some("zxbju"), 400);
-    assert!(stale.contains(r#"{"age":22,"name":"Eva"}"#), "{stale:?}");
-    // the browser asks for the icon: it is not a closure, so it is a 404 and the node goes on
-    assert!(get(port, "favicon.ico", Some("zxbju"), 400).starts_with("HTTP/1.0 404 Not Found"));
-    assert_eq!(body("hi/u"), r#"{"hi":"This link says Hi!"}"#);
-    let _ = std::fs::remove_dir_all(dir);
-}
-
 /// The options of the command line, in any order and not transformed at the start: the node ends (SIGTERM, which saves because of
 /// the job) and is started again with `--exec --jobs --start`, the options of the program in the order opposite to the one
 /// they are executed in (`start`, then `jobs`, then `exec`). The collection goes on from the first call.

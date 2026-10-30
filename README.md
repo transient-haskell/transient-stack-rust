@@ -126,7 +126,7 @@ Each one is in `transient-core/examples`.
 | | |
 |---|---|
 | `stream` | `distribStream` composed with `inputNodes`, in several nodes. |
-| `widgets` | The behaviour of the widgets of `axiom/tests/widgets.hs` (a person, radio buttons, check boxes, a select and a link) as endpoints of a server program (`minput`), and a page written by hand that draws them. It is **not** Axiom: nothing here renders a widget, the page only calls the endpoints. |
+| `axiom/examples/widgets` | `axiom/tests/widgets.hs` as it is: a person, radio buttons, check boxes, a select and a link, drawn by Rust compiled to wasm (see Axiom). |
 | `hello_web` | Two chained `minput` (name and surnames) and a page that follows the responses. |
 | `web_demo` | Several `minput` programs: sessions, an applicative of inputs, a POST body, `collectc`. |
 | `node_demo` | Programs of several nodes: calls, jobs, endpoints, ping. |
