@@ -165,6 +165,11 @@ pub fn gen_id() -> Trans<usize> {
     })
 }
 
+/// The identifier that `gen_id` is going to give next, without taking it (`mfSequence`)
+pub fn next_id() -> Trans<usize> {
+    Trans::new(|ctx| Some(ctx.seq))
+}
+
 /// The computation goes on in parallel mode: the second term of an applicative starts even if the first one has not given
 /// a result. The widgets of Axiom do it when they find nothing in the page (`execMode=Parallel`).
 pub fn set_parallel_mode() -> Trans<()> {

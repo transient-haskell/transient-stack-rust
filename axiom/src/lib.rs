@@ -2,8 +2,10 @@
 
 pub mod perch;
 pub mod view;
+pub mod cell;
 pub use perch::*;
 pub use view::*;
+pub use cell::*;
 
 /// Starts a page: the panics go to the console of the browser, and the computation runs in the event loop (`keep`)
 pub fn run<A: Send + 'static>(page: transient_core::Trans<A>) {

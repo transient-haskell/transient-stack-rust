@@ -70,6 +70,34 @@ const steps = {
     await page.click("input[value=send]");
     await texts(page, "got: a b a");
   },
+  // a cell: the change of the box is shown, and the box is emptied with `set`
+  cell: async page => {
+    await page.waitForSelector("input[type=text]", { timeout: 30000 });
+    await page.fill("input[type=text]", "hello cell");
+    await page.dispatchEvent("input[type=text]", "change");
+    await texts(page, "sent: hello cell");
+    if ((await page.inputValue("input[type=text]")) !== "") throw new Error("the box is not empty");
+  },
+  // validate: the first value is refused with a red message, the second one is accepted
+  validate: async page => {
+    await page.waitForSelector("input[type=text]", { timeout: 30000 });
+    await page.fill("input[type=text]", "-5");
+    await page.click("input[type=submit]");
+    await texts(page, "must be positive");
+    if ((await page.locator("text=age:").count()) !== 0) throw new Error("the value was accepted");
+    await page.fill("input[type=text]", "7");
+    await page.click("input[type=submit]");
+    await texts(page, "age: 7");
+  },
+  // at: the widget draws inside the target; get_bool gives false for "no"
+  at: async page => {
+    await texts(page, "target", "moved here");
+    if ((await page.locator("#target >> text=moved here").count()) !== 1) throw new Error("not inside the target");
+    await page.waitForSelector("select", { timeout: 30000 });
+    await page.selectOption("select", "no");
+    await page.click("select");
+    await texts(page, "bool: false");
+  },
   // the monad of the widgets
   calc: async page => { await texts(page, "RESULT 20"); },
   // the whole page of widgets.hs: a click in a checkbox does not delete the select nor the link

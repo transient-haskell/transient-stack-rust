@@ -7,7 +7,7 @@
 //! an `<event>` element that has the handler; when the event happens, the same widget runs again (`ExecEvent`) and reads its value
 //! from the page, and the computation that follows goes on with it.
 //!
-//! The identifiers of the elements are a sequence (`gen_new_id`), and the sequence is the same when a widget runs again, so
+//! The identifiers of the elements are a sequence (`new_elem_id`), and the sequence is the same when a widget runs again, so
 //! it finds its elements.
 
 use crate::perch::{self, *};
@@ -49,8 +49,8 @@ struct Path(Vec<String>);
 /// The identifiers that have been given to elements, in the whole page: the sequence of a state never goes below them
 static NEXT_ID: AtomicUsize = AtomicUsize::new(0);
 
-/// A new identifier for an element: `n0`, `n1`... (`genNewId`)
-pub fn gen_new_id() -> Trans<String> {
+/// A new identifier for an element: `n0`, `n1`... (`genNewId`; not the `gen_new_id` of the core, which is global to the program)
+pub fn new_elem_id() -> Trans<String> {
     tdo! {
         let n = gen_id();
         lift_io(move || {
@@ -169,7 +169,7 @@ impl<A: Send + 'static> Widget<A> {
     {
         let (x, f) = (self.0, Arc::new(f));
         Widget(Trans::new(move |ctx| {
-            let id1 = gen_new_id().run(ctx)?;
+            let id1 = new_elem_id().run(ctx)?;
             let rest = take_html().run(ctx)?;
             // whether the value of the widget is given in this very run (and not later, by an event)
             let sync = Arc::new(AtomicBool::new(true));
@@ -298,14 +298,14 @@ pub fn render<A: Clone + Send + Sync + 'static>(w: Widget<A>) -> Trans<A> {
         let line = match get_data::<IdLine>().run(ctx)? {
             Some(l) => (*l).clone(),
             None => {
-                let id1 = gen_new_id().run(ctx)?;
+                let id1 = new_elem_id().run(ctx)?;
                 let top: web_sys::Node = elem_by_id("edited").map(Into::into).unwrap_or_else(|| document().body().expect("body").into());
                 span(no_html()).attr("id", &id1).build(&top);
                 IdLine { level: 0, id: id1 }
             }
         };
         set_data(line.clone()).run(ctx)?;
-        let id2 = gen_new_id().run(ctx)?;
+        let id2 = new_elem_id().run(ctx)?;
         Some((line.level, line.id, id2))
     });
     tdo! {
@@ -346,7 +346,7 @@ fn finish_render<A: Clone + Send + Sync + 'static>(level: usize, id2: String, r:
 /// A page made of widgets, with no `render` (`runBody`): the widget runs in a new element of the body
 pub fn run_body<A: Clone + Send + Sync + 'static>(w: Widget<A>) -> Trans<A> {
     Trans::new(move |ctx| {
-        let id1 = gen_new_id().run(ctx)?;
+        let id1 = new_elem_id().run(ctx)?;
         let body: web_sys::Node = document().body().expect("body").into();
         span(no_html()).attr("id", &id1).build(&body);
         del_data::<ExecEvent>().run(ctx);
@@ -429,7 +429,7 @@ impl BrowserEvent {
 /// runs again, in `ExecEvent` mode, so that it reads the page and gives the value, and the computation goes on (`raiseEvent`).
 pub fn raise_event<A: Clone + Send + Sync + 'static>(w: Widget<A>, event: BrowserEvent) -> Widget<A> {
     Widget(Trans::new(move |ctx| {
-        let id = gen_new_id().run(ctx)?;
+        let id = new_elem_id().run(ctx)?;
         set_data(EventId(id)).run(ctx)?;
         // the handler of the page calls the one that the computation leaves here when it waits for the event
         let handler: Arc<Mutex<Option<Arc<dyn Fn(EventData) + Send + Sync>>>> = Arc::default();
@@ -500,6 +500,11 @@ pub fn get_prop(e: &Element, prop: &str) -> String {
     v.as_string().or_else(|| v.as_bool().map(|b| b.to_string())).unwrap_or_default()
 }
 
+/// Sets a property of an element (`setProp`)
+pub fn set_prop(e: &Element, prop: &str, value: &str) {
+    let _ = js_sys::Reflect::set(e, &prop.into(), &value.into());
+}
+
 enum ParamResult<A> {
     NoParam,
     NotValidated(String, Perch),
@@ -533,12 +538,12 @@ fn finput(id: &str, kind: &str, value: &str, checked: bool) -> Perch {
 }
 
 /// A box that reads a value (`getParam`)
-fn get_param<A: Param>(look: Option<&str>, kind: &str, initial: Option<A>) -> Widget<A> {
+pub fn get_param<A: Param>(look: Option<&str>, kind: &str, initial: Option<A>) -> Widget<A> {
     let (look, kind) = (look.map(String::from), kind.to_string());
     Widget(Trans::new(move |ctx| {
         let id = match &look {
             Some(n) => n.clone(),
-            None => gen_new_id().run(ctx)?,
+            None => new_elem_id().run(ctx)?,
         };
         match get_param1::<A>(ctx, true, &id) {
             ParamResult::Validated(x) => {
@@ -588,7 +593,7 @@ pub fn input_submit<A: Param>(label: A) -> Widget<A> {
 pub fn text_area(initial: &str) -> Widget<String> {
     let initial = initial.to_string();
     Widget(Trans::new(move |ctx| {
-        let id = gen_new_id().run(ctx)?;
+        let id = new_elem_id().run(ctx)?;
         match get_param1::<String>(ctx, true, &id) {
             ParamResult::Validated(x) => {
                 add_sdata(textarea(x).attr("id", &id)).run(ctx)?;
@@ -617,7 +622,7 @@ pub fn wbutton<A: Clone + Send + Sync + 'static>(x: A, label: &str) -> Widget<A>
     let label = label.to_string();
     Widget(tdo! {
         [x, label]
-        let id = gen_new_id();
+        let id = new_elem_id();
         pass(perch::input().attr("type", "submit").attr("id", &id).attr("value", &label), BrowserEvent::OnClick).0;
         pure(x)
     })
@@ -654,7 +659,7 @@ fn record_path(step: String) -> Trans<()> {
 pub fn set_radio<A: Param>(checked: bool, v: A) -> Widget<A> {
     Widget(Trans::new(move |ctx| {
         let name = get_data::<RadioId>().run(ctx)??.0.clone();
-        let id = gen_new_id().run(ctx)?;
+        let id = new_elem_id().run(ctx)?;
         let element = elem_by_seq(ctx, &id);
         let is_checked = element.as_ref().is_some_and(|e| get_prop(e, "checked") == "true");
         add_sdata(finput(&id, "radio", &v.to_string(), checked).attr("name", &name)).run(ctx)?;
@@ -674,7 +679,7 @@ pub fn set_radio_active<A: Param>(checked: bool, v: A) -> Widget<A> {
 /// A group of radio buttons: the value of the one that is checked (`getRadio`)
 pub fn get_radio<A: Param>(radios: Vec<Widget<A>>) -> Widget<A> {
     Widget(Trans::new(move |ctx| {
-        let id = gen_new_id().run(ctx)?;
+        let id = new_elem_id().run(ctx)?;
         set_data(RadioId(id)).run(ctx)?;
         let any = radios.iter().rev().fold(no_widget::<A>(), |rest, w| w.clone() | rest);
         let r = at_end(any.0, del_data::<RadioId>());
@@ -689,7 +694,7 @@ pub struct CheckBoxes<A>(pub Vec<A>);
 /// A check box: its value if it is checked (`setCheckBox`). Boxes are combined with `+` and read with `get_check_boxes`.
 pub fn set_check_box<A: Display + Clone + Send + Sync + 'static>(checked: bool, v: A) -> Widget<CheckBoxes<A>> {
     Widget(Trans::new(move |ctx| {
-        let id = gen_new_id().run(ctx)?;
+        let id = new_elem_id().run(ctx)?;
         let element = elem_by_seq(ctx, &id);
         add_sdata(finput(&id, "checkbox", &v.to_string(), checked)).run(ctx)?;
         let on = match element {
@@ -759,4 +764,249 @@ pub fn get_select<A: Param>(options: Widget<()>) -> Widget<A> {
             _ => None,
         }
     }))
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// More boxes
+
+/// A box of arbitrary precision integers (`inputInteger`)
+pub fn input_integer(initial: Option<i128>) -> Widget<i128> {
+    get_text_box(initial)
+}
+
+/// A box of decimal numbers (`inputFloat`)
+pub fn input_float(initial: Option<f32>) -> Widget<f32> {
+    get_text_box(initial)
+}
+
+/// A box for a password (`inputPassword`)
+pub fn input_password() -> Widget<String> {
+    get_param(None, "password", None)
+}
+
+/// A button that resets the form (`inputReset`)
+pub fn input_reset(label: &str) -> Widget<()> {
+    raw_html(finput("reset", "reset", label, false)).map(|_| ())
+}
+
+/// A hidden field with a value (`whidden`): it is read with the identifier of the event of the widget
+pub fn whidden<A: Param>(x: A) -> Widget<A> {
+    Widget(Trans::new(move |ctx| {
+        let id = get_data::<EventId>().run(ctx)??.0.clone();
+        let r = get_param1::<A>(ctx, true, &id);
+        add_sdata(finput(&id, "hidden", &x.to_string(), false)).run(ctx)?;
+        match r {
+            ParamResult::Validated(v) => Some(v),
+            _ => None,
+        }
+    }))
+}
+
+/// A choice between two texts, in a select that has to be under an event (`getBool`)
+pub fn get_bool(initial: bool, true_text: &str, false_text: &str) -> Widget<bool> {
+    let (t, f) = (true_text.to_string(), false_text.to_string());
+    let opt = |text: &str, selected: bool| if selected { set_selected_option(text, text.to_string()) } else { set_option(text, text.to_string()) };
+    let options = opt(&t, initial) | opt(&f, !initial);
+    get_select::<String>(options).map(move |r| r == t)
+}
+
+/// A label for the widget that follows: it refers to the identifier that the next widget is going to take (`wlabel`; the original
+/// names `p` + the sequence, which is not the identifier of any element)
+pub fn wlabel<A: Send + 'static>(text: Perch, w: Widget<A>) -> Widget<A> {
+    let w = w.0;
+    Widget(Trans::new(move |ctx| {
+        let next = next_id().run(ctx)?;
+        add_sdata(label_for(text.clone(), next)).run(ctx)?;
+        w.run(ctx)
+    }))
+}
+
+fn label_for(text: Perch, n: usize) -> Perch {
+    label(text).attr("for", &format!("n{n}"))
+}
+
+/// Draws a text in a `pre` (`wprint`)
+pub fn wprint(x: impl ToElem) -> Widget<()> {
+    raw_html(pre(x))
+}
+
+/// Whether the widget gives no value (`isEmpty`)
+pub fn is_empty<A: Send + 'static>(w: Widget<A>) -> Widget<bool> {
+    let w = w.0;
+    Widget(Trans::new(move |ctx| Some(w.run(ctx).is_none())))
+}
+
+/// An option of a menu: a link that gives `x`, followed by a space (`option`)
+pub fn menu_option<A: Display + Clone + Send + Sync + 'static>(x: A, text: impl ToElem) -> Widget<A> {
+    wlink(x, text.to_elem()).append_html(" ".to_elem())
+}
+
+/// The widget draws as before, and the path that the links followed is the one that it had when it started (`staticNav`)
+pub fn static_nav<A: Clone + Send + Sync + 'static>(x: Widget<A>) -> Widget<A> {
+    let x = x.0;
+    Widget(Trans::new(move |ctx| {
+        let saved = get_data::<Path>().run(ctx)?.map_or_else(|| Path(Vec::new()), |p| (*p).clone());
+        at_end(x.clone(), Trans::new(move |ctx| set_data(saved.clone()).run(ctx))).run(ctx)
+    }))
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// Validation, updates of the page
+
+/// The widget only gives its value if `check` accepts it; if not, the message goes in red next to the widget (`validate`)
+pub fn validate<A: Clone + Send + Sync + 'static>(w: Widget<A>, check: impl Fn(&A) -> Option<String> + Send + Sync + 'static) -> Widget<A> {
+    let check = Arc::new(check);
+    new_id_widget().and_then(move |id| {
+        let (w, check) = (w.clone(), check.clone());
+        raw_html(span(no_html()).attr("id", &id)).and_then(move |_| {
+            let (id, check) = (id.clone(), check.clone());
+            w.clone().and_then(move |x| {
+                let (id, check) = (id.clone(), check.clone());
+                Widget(Trans::new(move |_| {
+                    let holder = elem_by_id(&id)?;
+                    match check(&x) {
+                        Some(message) => {
+                            let node: web_sys::Node = holder.into();
+                            clear_children(&node);
+                            inred(&message).build(&node);
+                            None
+                        }
+                        None => {
+                            clear_children(&holder.into());
+                            Some(x.clone())
+                        }
+                    }
+                }))
+            })
+        })
+    })
+}
+
+fn new_id_widget() -> Widget<String> {
+    Widget(new_elem_id())
+}
+
+/// How `at` puts what is drawn in the elements it names (`UpdateMethod`)
+#[derive(Clone, Copy, Debug)]
+pub enum UpdateMethod {
+    /// replaces the content
+    Insert,
+    /// after the content
+    Append,
+    /// before the content
+    Prepend,
+}
+
+/// Builds `render` in the elements that match the selector (`setAt`)
+pub fn set_at(selector: &str, method: UpdateMethod, render: Perch) -> Perch {
+    let selector = selector.to_string();
+    Perch::new(move |parent| {
+        if let Ok(list) = document().query_selector_all(&selector) {
+            for i in 0..list.length() {
+                let Some(target) = list.item(i) else { continue };
+                match method {
+                    UpdateMethod::Insert => {
+                        clear_children(&target);
+                        render.build(&target);
+                    }
+                    UpdateMethod::Append => {
+                        render.build(&target);
+                    }
+                    UpdateMethod::Prepend => match target.first_child() {
+                        None => {
+                            render.build(&target);
+                        }
+                        Some(first) => {
+                            let holder = document().create_element("span").expect("span");
+                            target.insert_before(&holder, Some(&first)).expect("insert");
+                            render.build(&holder);
+                        }
+                    },
+                }
+            }
+        }
+        parent.clone()
+    })
+}
+
+/// What the widget draws goes to the elements that match the selector, instead of the place of the widget (`at`)
+pub fn at<A: Send + 'static>(selector: &str, method: UpdateMethod, w: Widget<A>) -> Widget<A> {
+    let selector = selector.to_string();
+    w.within(move |drawn| set_at(&selector, method, drawn))
+}
+
+/// Draws the widget in the element and, every time that it gives a value, draws it again (`redraw`)
+pub fn redraw<A: Clone + Send + Sync + 'static>(selector: &str, w: Widget<A>) -> Trans<A> {
+    let selector = selector.to_string();
+    tdo! {
+        [selector, w]
+        let path = Trans::new(|ctx| Some(get_data::<Path>().run(ctx)?.map_or_else(|| Path(Vec::new()), |p| (*p).clone())));
+        let r = render(at(&selector, UpdateMethod::Insert, w.clone()));
+        set_data(path);
+        redraw(&selector, w.clone()) | pure(r)
+    }
+}
+
+/// Runs the widget and, with its value, draws what `f` gives in the place of the widget, which is cleared first (`wcallback`)
+pub fn wcallback<A, B>(w: Widget<A>, f: impl Fn(A) -> Widget<B> + Send + Sync + 'static) -> Widget<B>
+where
+    A: Clone + Send + Sync + 'static,
+    B: Clone + Send + Sync + 'static,
+{
+    let (w, f) = (w.0, Arc::new(f));
+    let place = Trans::new(|ctx| {
+        Some(match get_data::<IdLine>().run(ctx)? {
+            Some(l) => l.id.clone(),
+            None => {
+                let id1 = new_elem_id().run(ctx)?;
+                let top: web_sys::Node = document().body().expect("body").into();
+                span(no_html()).attr("id", &id1).build(&top);
+                id1
+            }
+        })
+    });
+    Widget(tdo! {
+        [f, w]
+        let nid = place;
+        let r = w.clone();
+        clear_place(nid.clone(), r.clone());
+        render(f(r.clone()).clone())
+    }
+    .map(|b| b))
+}
+
+/// The place of the widget is empty and the line is again where it was (`wcallback`)
+fn clear_place<A: Send + Clone + Sync + 'static>(nid: String, r: A) -> Trans<A> {
+    Trans::new(move |ctx| {
+        del_data::<Perch>().run(ctx);
+        del_data::<ExecEvent>().run(ctx);
+        if let Some(e) = elem_by_id(&nid) {
+            clear_children(&e);
+        }
+        set_data(IdLine { level: 0, id: nid.clone() }).run(ctx)?;
+        Some(r.clone())
+    })
+}
+
+/// The next `render` builds in the element with this identifier (`setRenderTag`)
+pub fn set_render_tag(id: &str) -> Trans<()> {
+    let id = id.to_string();
+    Trans::new(move |ctx| {
+        let level = get_data::<IdLine>().run(ctx)?.map_or(0, |l| l.level);
+        set_data(IdLine { level, id: id.clone() }).run(ctx)
+    })
+}
+
+/// Adds HTML to the head of the page (`addHeader`)
+pub fn add_header(h: Perch) {
+    if let Some(head) = document().head() {
+        h.build(&head.into());
+    }
+}
+
+/// A message box of the browser (`alert`)
+pub fn alert(text: impl Display) {
+    if let Some(w) = web_sys::window() {
+        let _ = w.alert_with_message(&text.to_string());
+    }
 }

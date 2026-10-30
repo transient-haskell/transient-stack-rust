@@ -12,7 +12,7 @@ js-sys = "0.3"
 [dependencies.web-sys]
 version = "0.3"
 features = [
-    "Window", "Document", "Element", "Node", "NodeList", "HtmlElement", "HtmlInputElement", "HtmlTextAreaElement",
+    "Window", "Document", "HtmlHeadElement", "Element", "Node", "NodeList", "HtmlElement", "HtmlInputElement", "HtmlTextAreaElement",
     "HtmlSelectElement", "HtmlOptionElement", "Event", "EventTarget", "History", "MouseEvent", "KeyboardEvent", "Text", "console",
 ]
 
@@ -54,4 +54,16 @@ crate-type = ["cdylib"]
 
 [[example]]
 name = "calc"
+crate-type = ["cdylib"]
+
+[[example]]
+name = "cell_entry"
+crate-type = ["cdylib"]
+
+[[example]]
+name = "validate_page"
+crate-type = ["cdylib"]
+
+[[example]]
+name = "at_page"
 crate-type = ["cdylib"]

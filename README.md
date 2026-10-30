@@ -74,7 +74,38 @@ browser. It is not ported to Rust yet: see "What is not ported".
 | Crate | |
 |---|---|
 | `transient-loggable` | The format of the log (`Loggable`): what each value looks like as text, compatible with the Haskell nodes. |
+| `axiom` | The widgets that run in the browser (`GHCJS.HPlay.View`, `Cell`, and Perch, the builder of DOM): they are drawn by Rust compiled to wasm and compose with the same operators. |
 | `transient-core` | Threads and continuations, state, backtracking, indeterminism, the log and the applicative, the distributed layer (closures, endpoints, `run_at`, jobs, `collectc`, nodes over TCP), HTTP/REST with `minput`, the console and the cache of the closures. |
+
+## Axiom: widgets in the browser
+
+`axiom` is a port of `GHCJS.HPlay.View` and `Cell`: widgets that draw HTML and read the page, and that compose with the operators
+of Transient (`|`, `lift2`, `at_end_again`, `and_then`...). They run in the browser, compiled to `wasm32-unknown-unknown`.
+
+```rust
+fn page() -> Trans<()> {
+    tdo! {
+        // a text box and a button: the button makes the box be read
+        let name = render(input_string(Some("world")).within(div).at_end_again(input_submit("greet".to_string()).fire(BrowserEvent::OnClick)));
+        render(raw_html(p(format!("hello {name}"))))
+    }
+}
+
+#[wasm_bindgen(start)]
+pub fn main() {
+    run(page());
+}
+```
+
+The core runs in the browser with a cooperative scheduler (`sched.rs`): there are no threads there, so a task is a callback of
+the event loop, and `sleep`/`threads n` work as they do with threads. `axiom/examples` has the scenarios of the Haskell tests for
+wasm (`axiom/tests/wasm`), and `axiom/browser/all.sh` runs all of them in Chromium (playwright):
+
+```bash
+rustup target add wasm32-unknown-unknown        # or the rust-std of that target
+cargo install wasm-bindgen-cli --version 0.2.130
+WASM_BINDGEN=wasm-bindgen axiom/browser/all.sh   # PASS/FAIL for each scenario
+```
 
 ## Build and test
 
@@ -111,10 +142,9 @@ one has none.
 
 ## What is not ported
 
-* TLS (nodes and HTTPS) and WebSockets.
-* The code that runs in the browser: Axiom, the widgets (`onBrowser`, `render`, `wlink`...) that are composed with the rest of the
-  program. In Haskell it exists and runs in the browser, compiled to wasm (`transient-stack`, `axiom/tests/wasm`); in Rust it is the
-  next step. `minput` is not a substitute: it is for applications of the server, which the browser calls by REST.
+* TLS (nodes and HTTPS) and WebSockets. Because of the second, the code of the browser can not call the server yet (`atRemote`
+  from a widget), nor can the formulas of the spreadsheet cells (`scell`, `calc`, `gcell`) run there.
+* `editW` (the editor of the page) of Axiom.
 * `connect'` (exchange of the lists of nodes when a node is added), the node services, the REST `api` and `relay`.
 * `config` and `clear` of `Job.hs`.
 * The handlers of `SIGSEGV`, `SIGFPE`, `SIGILL` and `SIGABRT`; the ones of `SIGINT` and `SIGTERM` are ported.
