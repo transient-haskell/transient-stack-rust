@@ -165,6 +165,15 @@ pub fn gen_id() -> Trans<usize> {
     })
 }
 
+/// The computation goes on in parallel mode: the second term of an applicative starts even if the first one has not given
+/// a result. The widgets of Axiom do it when they find nothing in the page (`execMode=Parallel`).
+pub fn set_parallel_mode() -> Trans<()> {
+    Trans::new(|ctx| {
+        ctx.mode = Mode::Parallel;
+        Some(())
+    })
+}
+
 /// The identifiers of the sequence of the state do not go below `min` (`continueIds` of Axiom: the identifiers that were
 /// already given to elements of the page are not given again)
 pub fn raise_id(min: usize) -> Trans<()> {

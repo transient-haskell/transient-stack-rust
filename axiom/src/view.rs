@@ -250,8 +250,8 @@ pub fn wpure<A: Clone + Send + Sync + 'static>(a: A) -> Widget<A> {
 /// (`render`). After an event, the rendering of the `render`s that follow is deleted: they are drawn again.
 pub fn render<A: Clone + Send + Sync + 'static>(w: Widget<A>) -> Trans<A> {
     let w = w.0;
-    Trans::new(move |ctx| {
-        // the line where it builds: the first time, a new one in the body
+    // the line where it builds (the first time, a new one in the body) and the identifiers of the next line
+    let prepare = Trans::new(|ctx| {
         let line = match get_data::<IdLine>().run(ctx)? {
             Some(l) => (*l).clone(),
             None => {
@@ -263,16 +263,30 @@ pub fn render<A: Clone + Send + Sync + 'static>(w: Widget<A>) -> Trans<A> {
         };
         set_data(line.clone()).run(ctx)?;
         let id2 = gen_new_id().run(ctx)?;
-        let (id1, id2b) = (line.id.clone(), id2.clone());
+        Some((line.level, line.id, id2))
+    });
+    tdo! {
+        [w]
+        let (level, id1, id2) = prepare;
         // the widget runs, and after each of its threads the HTML that it left is built
-        let draw = Trans::new(move |ctx| {
-            let drawn = html().run(ctx)?;
-            let container = elem_by_id(&id1).unwrap_or_else(|| panic!("not found: {id1}"));
-            span(drawn + span(no_html()).attr("id", &id2b)).build(&container);
-            del_data::<Perch>().run(ctx)
-        });
-        let r = at_end(w.clone(), draw).run(ctx);
-        // an event: what follows is drawn again
+        let r = at_end(w.clone(), draw_in(id1.clone(), id2.clone()));
+        finish_render(level, id2.clone(), r)
+    }
+}
+
+/// Builds what the widget left in the line, followed by the empty element where the next `render` goes
+fn draw_in(id1: String, id2: String) -> Trans<()> {
+    Trans::new(move |ctx| {
+        let drawn = html().run(ctx)?;
+        let container = elem_by_id(&id1).unwrap_or_else(|| panic!("not found: {id1}"));
+        span(drawn + span(no_html()).attr("id", &id2)).build(&container);
+        del_data::<Perch>().run(ctx)
+    })
+}
+
+/// After an event what follows is drawn again; the next line is the empty element
+fn finish_render<A: Clone + Send + Sync + 'static>(level: usize, id2: String, r: A) -> Trans<A> {
+    Trans::new(move |ctx| {
         if get_data::<ExecEvent>().run(ctx)?.is_some() {
             if let Some(e2) = elem_by_id(&id2) {
                 delete_siblings(&e2);
@@ -281,8 +295,8 @@ pub fn render<A: Clone + Send + Sync + 'static>(w: Widget<A>) -> Trans<A> {
             del_data::<ExecEvent>().run(ctx);
             del_data::<Perch>().run(ctx);
         }
-        set_data(IdLine { level: line.level + 1, id: id2 }).run(ctx)?;
-        r
+        set_data(IdLine { level: level + 1, id: id2.clone() }).run(ctx)?;
+        Some(r.clone())
     })
 }
 
@@ -493,6 +507,7 @@ fn get_param<A: Param>(look: Option<&str>, kind: &str, initial: Option<A>) -> Wi
                 None
             }
             ParamResult::NoParam => {
+                set_parallel_mode().run(ctx)?;
                 let shown = initial.as_ref().map(|v| v.to_string()).unwrap_or_default();
                 add_sdata(finput(&id, &kind, &shown, false)).run(ctx)?;
                 None
@@ -543,6 +558,7 @@ pub fn text_area(initial: &str) -> Widget<String> {
                 None
             }
             ParamResult::NoParam => {
+                set_parallel_mode().run(ctx)?;
                 add_sdata(textarea(initial.clone()).attr("id", &id)).run(ctx)?;
                 None
             }
@@ -651,11 +667,17 @@ pub fn check_boxes_and<A: Display + Clone + Send + Sync + 'static>(a: Widget<Che
 
 /// The values of the boxes that are checked, once an event has happened (`getCheckBoxes`)
 pub fn get_check_boxes<A: Display + Clone + Send + Sync + 'static>(w: Widget<CheckBoxes<A>>) -> Widget<Vec<A>> {
-    let w = w.0;
-    Widget(Trans::new(move |ctx| {
-        let CheckBoxes(rs) = w.run(ctx)?;
-        get_data::<ExecEvent>().run(ctx)?.map(|_| rs)
-    }))
+    // as a step of its own: when the event goes on after the boxes, the value that follows has to be the list
+    Widget(tdo! {
+        [w]
+        let boxes = w.0.clone();
+        only_after_event(boxes.0)
+    })
+}
+
+/// The values, if the widget runs because of an event (the first time nothing is given)
+fn only_after_event<A: Clone + Send + Sync + 'static>(rs: Vec<A>) -> Trans<Vec<A>> {
+    Trans::new(move |ctx| get_data::<ExecEvent>().run(ctx)?.map(|_| rs.clone()))
 }
 
 /// An option of a select; it gives no value by itself (`setOption`)

@@ -23,13 +23,47 @@ const steps = {
     await page.click("input[type=submit]");
     await texts(page, "hello Ana");
   },
+  // widgets.hs as it is: the form of a Person (name, age, button "send")
+  widgets: async page => {
+    await page.waitForSelector("input[placeholder='Enter the name']", { timeout: 60000 });
+    await page.fill("input[placeholder='Enter the name']", "Ana");
+    await page.fill("input[placeholder='Enter the age (Int)']", "30");
+    await page.click("input[value=send]");
+    await texts(page, "input boxes returned:", "Person {name = \"Ana\", age = 30}");
+  },
+  // the other widgets of widgets.hs, all in the same page: the link, the radio buttons and the select
+  widgetsmore: async page => {
+    await page.waitForSelector("a", { timeout: 60000 });
+    await page.click("a");
+    await texts(page, "returns Hi!");
+    await page.click("input[type=radio][value=red]");
+    await texts(page, "returns: \"red\"");
+    // an event of a widget does not delete the rendering of the others
+    await texts(page, "This link say Hi!", "returns Hi!");
+    await page.selectOption("select", "green");
+    await page.click("select");
+    await texts(page, "returns: \"green\"");
+  },
+  // checkboxes: nothing until the first event, then the latest value of each box
+  cb: async page => {
+    await page.waitForSelector("input[type=checkbox]", { timeout: 30000 });
+    await page.locator("input[type=checkbox]").nth(0).click();
+    await texts(page, 'returns: ["Red","Green"]');
+  },
+  // the whole page of widgets.hs: a click in a checkbox does not delete the select nor the link
+  all: async page => {
+    await page.waitForSelector("a", { timeout: 60000 });
+    await page.locator("input[type=checkbox]").nth(0).click();
+    await texts(page, 'returns: ["Red","Green"]', "This link say Hi!");
+    if ((await page.locator("select").count()) !== 1) throw new Error("the select is not there");
+  },
 };
 (async () => {
   const browser = await chromium.launch();
   const page = await browser.newPage();
   page.on("dialog", d => { console.log("ALERT", d.message().slice(0, 120)); d.dismiss(); });
   page.on("pageerror", e => console.log("PAGE ERROR", String(e).slice(0, 400)));
-  page.on("console", m => { if (m.type() === "error") console.log("CONSOLE", m.text().slice(0, 300)); });
+  page.on("console", m => { if (m.type() === "error") console.log("CONSOLE", m.text().slice(0, 400)); });
   try {
     await page.goto(url);
     await steps[test](page);

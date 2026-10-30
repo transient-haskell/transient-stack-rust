@@ -14,5 +14,5 @@ fn page() -> Trans<()> {
 
 #[wasm_bindgen(start)]
 pub fn main() {
-    start(page());
+    run(page());
 }
