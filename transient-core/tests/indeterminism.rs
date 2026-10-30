@@ -292,3 +292,19 @@ fn b2_burst_with_a_stream_gives_a_single_done_at_the_end() {
     // the timers of the first two results are cancelled by the next one: only one fires
     assert_eq!(lines(&log), ["burst More(1)", "burst More(2)", "burst More(3)", "burst Done"]);
 }
+
+/// `sleep` keeps the slot of the thread that waits: inside `threads 1` the elements go one after the other, as with a `threadDelay`
+#[test]
+fn sleep_keeps_the_slot_of_the_thread_that_waits() {
+    let t0 = std::time::Instant::now();
+    let t = tdo! {
+        let x = threads(1, choose(vec![1, 2, 3]));
+        transient_core::sleep(Duration::from_millis(80));
+        lift_io(move || (x, t0.elapsed().as_millis() as u64))
+    };
+    let mut rs = keep_all(t);
+    rs.sort();
+    assert_eq!(rs.iter().map(|r| r.0).collect::<Vec<_>>(), [1, 2, 3]);
+    // each one starts when the previous has slept: ~80, ~160 and ~240 ms
+    assert!(rs[0].1 >= 80 && rs[1].1 >= 160 && rs[2].1 >= 240, "{rs:?}");
+}

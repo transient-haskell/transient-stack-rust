@@ -188,6 +188,19 @@ enum MaxThreads {
 /// Gives its slot back to the `threads n` scope when the thread ends
 struct SlotGuard(Option<Arc<Slots>>);
 
+thread_local! {
+    /// The slot of the task that is running. A task that waits (`sleep`) hands it to the task that goes on after the wait: it is
+    /// still the same thread of the `threads n` scope, and it keeps its slot while it sleeps
+    static HELD: std::cell::RefCell<Option<Arc<SlotGuard>>> = const { std::cell::RefCell::new(None) };
+}
+
+/// Runs the rest of a computation as a task that holds `held`
+fn run_held(held: Arc<SlotGuard>, mut c: Ctx, fs: Cons<Cont>, x: Dyn) {
+    HELD.with(|h| *h.borrow_mut() = Some(held));
+    run_thread(&mut c, &fs, x);
+    HELD.with(|h| *h.borrow_mut() = None);
+}
+
 impl Drop for SlotGuard {
     fn drop(&mut self) {
         if let Some(s) = &self.0 {
@@ -458,18 +471,13 @@ fn detach_after(ctx: &mut Ctx, x: Dyn, delay: Duration) {
     let mut c = ctx.clone();
     c.node = if ctx.free { TNode::detached() } else { TNode::child(&ctx.node, true) };
     let fs = std::mem::replace(&mut c.fcomp, Cons::nil());
-    match &ctx.max_thread {
-        Some(MaxThreads::Sync) if delay.is_zero() => run_thread(&mut c, &fs, x),
-        limit => {
-            let launch = move |slot: SlotGuard| {
-                sched::spawn_after(
-                    delay,
-                    Box::new(move || {
-                        let _slot = slot;
-                        run_thread(&mut c, &fs, x);
-                    }),
-                )
-            };
+    // the rest of a wait is the same thread: it goes on with the slot of the task that waits
+    let waiting = if delay.is_zero() { None } else { HELD.with(|h| h.borrow().clone()) };
+    match (&ctx.max_thread, waiting) {
+        (Some(MaxThreads::Sync), None) if delay.is_zero() => run_thread(&mut c, &fs, x),
+        (_, Some(held)) => sched::spawn_after(delay, Box::new(move || run_held(held, c, fs, x))),
+        (limit, None) => {
+            let launch = move |slot: SlotGuard| sched::spawn_after(delay, Box::new(move || run_held(Arc::new(slot), c, fs, x)));
             match limit {
                 Some(MaxThreads::Limited(slots)) => slots.start(launch),
                 _ => launch(SlotGuard(None)),
