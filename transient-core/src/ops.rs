@@ -165,6 +165,15 @@ pub fn gen_id() -> Trans<usize> {
     })
 }
 
+/// The identifiers of the sequence of the state do not go below `min` (`continueIds` of Axiom: the identifiers that were
+/// already given to elements of the page are not given again)
+pub fn raise_id(min: usize) -> Trans<()> {
+    Trans::new(move |ctx| {
+        ctx.seq = ctx.seq.max(min);
+        Some(())
+    })
+}
+
 /// Adds a label to the current thread, which appears in the thread tree (`ps`) (`labelState`)
 pub fn label_state(label: &str) -> Trans<()> {
     let label = label.to_string();
