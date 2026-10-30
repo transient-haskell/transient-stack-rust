@@ -14,7 +14,7 @@ use crate::perch::{self, *};
 use std::fmt::Display;
 use std::ops::BitOr;
 use std::str::FromStr;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use transient_core::*;
 use wasm_bindgen::JsCast;
@@ -156,6 +156,49 @@ impl<A: Send + 'static> Widget<A> {
                 built
             }))
             .run(ctx);
+            r
+        }))
+    }
+
+    /// `self >>= f` (the monad of the widgets): `f` runs with each value of the widget. What `f` draws goes in an element
+    /// of its own (`span#id`), after what the widget drew: if the widget gives its value later (an event), `f` draws again in
+    /// that element, which is cleared first.
+    pub fn and_then<B: Clone + Send + Sync + 'static>(self, f: impl Fn(A) -> Widget<B> + Send + Sync + 'static) -> Widget<B>
+    where
+        A: Clone + Sync,
+    {
+        let (x, f) = (self.0, Arc::new(f));
+        Widget(Trans::new(move |ctx| {
+            let id1 = gen_new_id().run(ctx)?;
+            let rest = take_html().run(ctx)?;
+            // whether the value of the widget is given in this very run (and not later, by an event)
+            let sync = Arc::new(AtomicBool::new(true));
+            let inline = Arc::new(AtomicBool::new(false));
+            let g = {
+                let (f, id1, rest, sync, inline) = (f.clone(), id1.clone(), rest.clone(), sync.clone(), inline.clone());
+                move |a: A| {
+                    let (f, id1, rest, sync, inline) = (f.clone(), id1.clone(), rest.clone(), sync.clone(), inline.clone());
+                    Trans::new(move |ctx| {
+                        if sync.load(Ordering::SeqCst) {
+                            inline.store(true, Ordering::SeqCst);
+                            let form1 = take_html().run(ctx)?;
+                            let r = f(a.clone()).0.run(ctx);
+                            let form2 = take_html().run(ctx)?;
+                            set_data(rest.clone() + form1 + span(form2).attr("id", &id1)).run(ctx)?;
+                            r
+                        } else {
+                            continue_ids().run(ctx)?;
+                            run_widget_id(f(a.clone()), &id1).run(ctx)
+                        }
+                    })
+                }
+            };
+            let r = bind(x.clone(), g).run(ctx);
+            sync.store(false, Ordering::SeqCst);
+            if !inline.load(Ordering::SeqCst) {
+                let form1 = take_html().run(ctx)?;
+                set_data(rest + form1 + span(no_html()).attr("id", &id1)).run(ctx)?;
+            }
             r
         }))
     }

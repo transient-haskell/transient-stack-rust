@@ -50,6 +50,28 @@ const steps = {
     await page.locator("input[type=checkbox]").nth(0).click();
     await texts(page, 'returns: ["Red","Green"]');
   },
+  cb2: async page => {
+    await page.waitForSelector("input[type=checkbox]", { timeout: 30000 });
+    await page.locator("input[type=checkbox]").nth(0).click();
+    await texts(page, 'returns: ["Red","Green"]');
+  },
+  // one box: the click unchecks it
+  cb3: async page => { await page.waitForSelector("input[type=checkbox]", { timeout: 30000 }); await page.locator("input[type=checkbox]").nth(0).click(); await texts(page, "returns: []"); },
+  // links with a text after each one: the three stay and the click on one gives its value
+  links: async page => {
+    await texts(page, "link-a", "link-b", "link-c");
+    await page.click("text=link-b");
+    await texts(page, 'chose: "B"', "link-a", "link-c");
+  },
+  // a text area and a button that gives its content
+  area: async page => {
+    await page.waitForSelector("textarea", { timeout: 30000 });
+    await page.fill("textarea", "a b a");
+    await page.click("input[value=send]");
+    await texts(page, "got: a b a");
+  },
+  // the monad of the widgets
+  calc: async page => { await texts(page, "RESULT 20"); },
   // the whole page of widgets.hs: a click in a checkbox does not delete the select nor the link
   all: async page => {
     await page.waitForSelector("a", { timeout: 60000 });

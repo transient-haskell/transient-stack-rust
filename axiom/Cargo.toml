@@ -35,3 +35,23 @@ crate-type = ["cdylib"]
 [[example]]
 name = "widgets"
 crate-type = ["cdylib"]
+
+[[example]]
+name = "cb2"
+crate-type = ["cdylib"]
+
+[[example]]
+name = "cb3"
+crate-type = ["cdylib"]
+
+[[example]]
+name = "links"
+crate-type = ["cdylib"]
+
+[[example]]
+name = "area"
+crate-type = ["cdylib"]
+
+[[example]]
+name = "calc"
+crate-type = ["cdylib"]
