@@ -7,4 +7,16 @@ edition = "2021"
 transient-loggable = { path = "../transient-loggable" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+
+# the signals of the process: there are none in the browser
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 signal-hook = "0.3"
+
+# the bridge with the event loop of the browser
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+wasm-bindgen = "0.2"
+
+# a program for the browser, to try the library there: cargo build --example wasm_smoke --target wasm32-unknown-unknown
+[[example]]
+name = "wasm_smoke"
+crate-type = ["cdylib"]

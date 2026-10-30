@@ -10,6 +10,7 @@ use std::ops::{Add, BitOr};
 use std::sync::atomic::AtomicUsize;
 use std::sync::{mpsc, Arc, Condvar, Mutex};
 use std::thread;
+use std::time::Duration;
 
 mod back;
 mod collect;
@@ -32,6 +33,7 @@ mod ops;
 mod parse;
 mod react;
 mod save;
+mod sched;
 mod tree;
 pub use back::*;
 pub use collect::*;
@@ -106,29 +108,73 @@ pub enum Mode {
 struct Slots {
     free: Mutex<usize>,
     cv: Condvar,
+    /// In the browser nobody can wait for a slot: the tasks that find none wait here, and start when one is free
+    #[cfg(target_arch = "wasm32")]
+    waiting: Mutex<std::collections::VecDeque<Box<dyn FnOnce(SlotGuard) + Send>>>,
 }
 
 impl Slots {
     /// At least `n` free slots (`addThreads`)
-    fn raise_to(&self, n: usize) {
+    fn raise_to(self: &Arc<Self>, n: usize) {
         let mut free = self.free.lock().unwrap();
         *free = (*free).max(n);
+        drop(free);
         self.cv.notify_all();
+        self.start_waiting();
     }
     /// `n` more free slots (`addThreads'`)
-    fn add(&self, n: usize) {
+    fn add(self: &Arc<Self>, n: usize) {
         *self.free.lock().unwrap() += n;
         self.cv.notify_all();
+        self.start_waiting();
     }
     fn new(n: usize) -> Arc<Self> {
-        Arc::new(Slots { free: Mutex::new(n), cv: Condvar::new() })
+        Arc::new(Slots {
+            free: Mutex::new(n),
+            cv: Condvar::new(),
+            #[cfg(target_arch = "wasm32")]
+            waiting: Mutex::default(),
+        })
     }
-    fn acquire(&self) {
-        let mut free = self.free.lock().unwrap();
-        while *free == 0 {
-            free = self.cv.wait(free).unwrap();
+
+    /// Starts `launch` with a slot of the scope. In a thread it waits for one; in the browser it is left to start when one is free.
+    fn start(self: &Arc<Self>, launch: impl FnOnce(SlotGuard) + Send + 'static) {
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let mut free = self.free.lock().unwrap();
+            while *free == 0 {
+                free = self.cv.wait(free).unwrap();
+            }
+            *free -= 1;
+            drop(free);
+            launch(SlotGuard(Some(self.clone())));
         }
-        *free -= 1;
+        #[cfg(target_arch = "wasm32")]
+        {
+            let mut free = self.free.lock().unwrap();
+            if *free > 0 {
+                *free -= 1;
+                drop(free);
+                launch(SlotGuard(Some(self.clone())));
+            } else {
+                self.waiting.lock().unwrap().push_back(Box::new(launch));
+            }
+        }
+    }
+
+    /// Starts the tasks that were waiting for a slot, as many as there are free ones
+    fn start_waiting(self: &Arc<Self>) {
+        #[cfg(target_arch = "wasm32")]
+        loop {
+            let mut free = self.free.lock().unwrap();
+            if *free == 0 {
+                return;
+            }
+            let Some(next) = self.waiting.lock().unwrap().pop_front() else { return };
+            *free -= 1;
+            drop(free);
+            next(SlotGuard(Some(self.clone())));
+        }
     }
 }
 
@@ -147,6 +193,7 @@ impl Drop for SlotGuard {
         if let Some(s) = &self.0 {
             *s.free.lock().unwrap() += 1;
             s.cv.notify_one();
+            s.start_waiting();
         }
     }
 }
@@ -397,6 +444,11 @@ fn run_cont_loop(ctx: &Ctx, x: Dyn) {
 /// With `threads 0` the rest runs right here; with `threads n` it waits for a free slot. If the branch is
 /// cancelled nothing is born.
 fn detach(ctx: &mut Ctx, x: Dyn) {
+    detach_after(ctx, x, Duration::ZERO)
+}
+
+/// Like `detach`, and the rest starts after `delay` (`threadDelay` followed by the rest, without a thread waiting for it)
+fn detach_after(ctx: &mut Ctx, x: Dyn, delay: Duration) {
     if ctx.node.cancelled() {
         return;
     }
@@ -407,22 +459,39 @@ fn detach(ctx: &mut Ctx, x: Dyn) {
     c.node = if ctx.free { TNode::detached() } else { TNode::child(&ctx.node, true) };
     let fs = std::mem::replace(&mut c.fcomp, Cons::nil());
     match &ctx.max_thread {
-        Some(MaxThreads::Sync) => run_thread(&mut c, &fs, x),
+        Some(MaxThreads::Sync) if delay.is_zero() => run_thread(&mut c, &fs, x),
         limit => {
-            let slots = match limit {
-                Some(MaxThreads::Limited(s)) => Some(s.clone()),
-                _ => None,
+            let launch = move |slot: SlotGuard| {
+                sched::spawn_after(
+                    delay,
+                    Box::new(move || {
+                        let _slot = slot;
+                        run_thread(&mut c, &fs, x);
+                    }),
+                )
             };
-            if let Some(s) = &slots {
-                s.acquire();
+            match limit {
+                Some(MaxThreads::Limited(slots)) => slots.start(launch),
+                _ => launch(SlotGuard(None)),
             }
-            let slot = SlotGuard(slots);
-            thread::spawn(move || {
-                let _slot = slot;
-                run_thread(&mut c, &fs, x);
-            });
         }
     }
+}
+
+/// Starts `t` and returns at once: its threads go on by themselves. It is the entry of a program in the browser, where there
+/// is no `keep` to wait in: the event loop is the one that goes on.
+pub fn start<A: Send + 'static>(t: Trans<A>) {
+    sched::spawn_after(Duration::ZERO, Box::new(move || {
+        t.run(&mut Ctx::new());
+    }));
+}
+
+/// Waits `delay` and goes on, in another thread. No thread is blocked while it waits in the browser (`threadDelay`)
+pub fn sleep(delay: Duration) -> Trans<()> {
+    Trans::new(move |ctx| {
+        detach_after(ctx, Box::new(()), delay);
+        None
+    })
 }
 
 /// Runs the rest of the computation in a new thread; in the current one it looks like `empty`
