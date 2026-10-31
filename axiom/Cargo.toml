@@ -89,3 +89,10 @@ crate-type = ["cdylib"]
 [[example]]
 name = "chat2"
 crate-type = ["cdylib"]
+
+[[example]]
+name = "webfib_browser"
+crate-type = ["cdylib"]
+
+[[example]]
+name = "webfib_server"

@@ -60,8 +60,19 @@ cargo run --offline --example stream -- --start localhost:8001 --add localhost:8
 `inputNodes` lets the console add nodes (`add <host> <port> <y|n>`); `fire` is the other alternative. Each one waits for its own
 line and they do not disturb each other. The original streams "hello world" without end (`repeat`); the example sends ten.
 
-The other program of that README, `webFib`, is written with the widgets of Axiom (`onBrowser`, `render`, `wlink`), which run in the
-browser. It is not ported to Rust yet: see "What is not ported".
+The other program of that README, `webFib`, is written with the widgets of Axiom, which run in the browser; it is translated in
+`axiom/examples/webfib` (see "Axiom"). Both programs together are, there too, the same one in the server and in the browser:
+
+```haskell
+main= keep . initNode $ inputNodes <|> webFib <|> distribStream
+```
+
+```rust
+pub fn main_app() -> Cloud<()> {
+    on_server(input_nodes()) | web_fib() | on_server(distrib_stream())     // the console is only in the server
+}
+// the server:  keep(init_node(main_app()))        the browser:  run(init_browser_app(main_app()))
+```
 
 * `Cloud<A>` is a computation that can go on in another node. What a `local` step gives is written to the log, so a node
   that dies can be restarted and the computation goes on from where it was (`job`, `collectc`, `endpoint`).
@@ -109,7 +120,8 @@ WASM_BINDGEN=wasm-bindgen axiom/browser/all.sh   # PASS/FAIL for each scenario
 
 The browser calls the server through a WebSocket (`at_remote`, `run_at`): the server accepts them on the port where it serves the
 page, and the messages of the nodes go in text frames. The program is the same in both (`on_browser` / `on_server` choose the part):
-`axiom/examples/remote` and `area2` are a server (native) and a browser (wasm) that run one source.
+`axiom/examples/remote`, `area2` and `webfib` are a server (native) and a browser (wasm) that run one source. In `webfib` the server
+computes the Fibonacci numbers one per second and sends each one to the page, as the program of the README of Transient does.
 
 ```rust
 // axiom/examples/remote/app.rs

@@ -100,6 +100,13 @@ const steps = {
   },
   // the browser calls the server with at_remote and shows the answer
   remote: async page => { await texts(page, "BROWSER: hello from the server"); },
+  // webFib: the server computes the numbers one per second and sends each one; the browser shows them in order
+  webfib: async page => {
+    await page.click("text=hello fibonacci numbers", { timeout: 25000 });
+    await page.waitForFunction(() => document.querySelectorAll("h2").length >= 10, null, { timeout: 40000 });
+    const shown = (await page.locator("h2").allInnerTexts()).map(Number);
+    if (JSON.stringify(shown) !== JSON.stringify([0, 1, 1, 2, 3, 5, 8, 13, 21, 34])) throw new Error("numbers: " + shown.join(","));
+  },
   // a menu; the first link asks for a text and the server computes its length
   area2: async page => {
     await page.click("text=link-one", { timeout: 25000 });
