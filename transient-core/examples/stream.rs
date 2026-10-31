@@ -14,7 +14,7 @@
 use transient_core::*;
 
 /// Streams "hello world" from all the connected nodes when `fire` is entered in the console
-fn distrib_stream() -> Cloud<()> {
+pub fn distrib_stream() -> Cloud<()> {
     cdo! {
         local(option("fire", "fire"));
         // `take 10 (repeat "hello world")`: the original streams without end

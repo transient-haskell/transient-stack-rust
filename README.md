@@ -21,10 +21,10 @@ the same operators as in Haskell:
 | `<*>` / `liftA2` | `lift2`, `clift2` |
 | `clustered` | `clustered` |
 
-## A program and its composition
+## A program, and another one next to it
 
 A program of the README of Transient, translated (`transient-core/examples/stream.rs`). It works in the servers, and the last
-line composes it with the operator that composes alternatives (`<|>` in Haskell, `|` here).
+line puts it next to another one with the operator of alternatives (`<|>` in Haskell, `|` here).
 
 **A stream from every node of the cluster**: when `fire` is entered in the console, each known node sends ten "hello world"
 and this one prints them as they arrive.
@@ -135,6 +135,38 @@ pub fn app() -> Cloud<()> {
     })
 }
 // the server:  keep(init_node(app()))          the browser:  run(init_browser_app(app()))
+```
+
+## All the examples in one program
+
+`axiom/examples/master` is a single page and a single server that run, together, the examples of this repository: a call to the
+server (`hello`), the forms and links of `widgets`, the `chat`, the server that measures a text (`area`), the Fibonacci numbers that
+the server sends one per second (`fib`), and in the server's console the stream from every node (`fire`), the order of the
+durable example and the questions of `hello_web`.
+
+```rust
+// axiom/examples/master/app.rs
+pub fn master() -> Cloud<()> {
+    on_server(input_nodes())
+        | on_server(stream::distrib_stream())
+        | on_server(purchase::order())
+        | on_server(questions::app())
+        | hello::feature()
+        | widgets::feature()
+        | chat::feature()
+        | area::feature()
+        | fib::feature()
+}
+```
+
+Each example is a function in a file of its own that returns a `Cloud<()>` and knows nothing about the others. The page and the
+server are the lines above: to add a functionality, write its function and add one line (`| my_feature()`). No other example is
+edited, and none is disturbed by it: each one draws in a place of the page of its own (`region`), asks the server in a call of its
+own (`flow`) and keeps its own log. The same file is compiled to the server (native) and to the browser (wasm); the part that is
+for only one of them is marked with `on_server` and `on_browser`.
+
+```bash
+axiom/browser/remote.sh master master      # builds both, serves the page, and a browser (Chromium) uses every functionality in the same page
 ```
 
 ## Build and test

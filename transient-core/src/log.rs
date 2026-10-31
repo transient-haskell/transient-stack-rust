@@ -212,10 +212,19 @@ fn add_wait<A: Send + 'static>(compact: bool, app: bool, initial: Log) -> Trans<
     Trans::new(move |ctx| {
         let rest = give_parse_string().run(ctx)?;
         let recover = !(rest.is_empty() && initial.rest_log.is_empty());
-        let part_log = if preserve_path(ctx) && !compact { ctx.log.part_log.append("w/") } else { initial.part_log.append("w/") };
+        let keeps_path = preserve_path(ctx) && !compact;
+        let part_log = if keeps_path { ctx.log.part_log.append("w/") } else { initial.part_log.append("w/") };
         // in an applicative the first term counts as one step whatever it is resolved or not (`lift2`): same hash as the
-        // path with its value, so that endpoint names do not depend on whether it was resolved
-        let hash = if app { hash_step(initial.hash, HASH_TERM) } else { hash_step(ctx.log.hash, HASH_WAIT) };
+        // path with its value, so that endpoint names do not depend on whether it was resolved. When the statement leaves
+        // nothing but the wait in the log, a replay does not run it: the hash cannot include what the statement did inside
+        // (an applicative, for example, leaves its own hash behind)
+        let hash = if app {
+            hash_step(initial.hash, HASH_TERM)
+        } else if keeps_path {
+            hash_step(ctx.log.hash, HASH_WAIT)
+        } else {
+            hash_step(hash_step(initial.hash, HASH_EXEC), HASH_WAIT)
+        };
         ctx.log = Log { recover, part_log, hash, ..ctx.log.clone() };
         None
     })

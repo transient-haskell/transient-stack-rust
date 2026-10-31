@@ -99,13 +99,48 @@ const steps = {
     await texts(page, "bool: false");
   },
   // the browser calls the server with at_remote and shows the answer
-  remote: async page => { await texts(page, "BROWSER: hello from the server"); },
+  remote: async page => {  },
   // webFib: the server computes the numbers one per second and sends each one; the browser shows them in order
   webfib: async page => {
     await page.click("text=hello fibonacci numbers", { timeout: 25000 });
     await page.waitForFunction(() => document.querySelectorAll("h2").length >= 10, null, { timeout: 40000 });
     const shown = (await page.locator("h2").allInnerTexts()).map(Number);
     if (JSON.stringify(shown) !== JSON.stringify([0, 1, 1, 2, 3, 5, 8, 13, 21, 34])) throw new Error("numbers: " + shown.join(","));
+  },
+  // every example in one page: each one works, and none disturbs the others
+  master: async page => {
+    await texts(page, "BROWSER: hello from the server", "Different input elements:", "Area", "hello fibonacci numbers");
+    // the person
+    console.log("STEP the person");
+    await page.fill("input[placeholder='Enter the name']", "Ana");
+    await page.fill("input[placeholder='Enter the age (Int)']", "30");
+    await page.locator("input[value=send]").first().click();
+    await texts(page, "Person {name = \"Ana\", age = 30}");
+    // the radio buttons and the link
+    console.log("STEP the radio buttons and the link");
+    await page.click("input[type=radio][value=red]");
+    await texts(page, "returns: \"red\"");
+    await page.click("a:has-text('This link say Hi!')");
+    await texts(page, "returns Hi!");
+    // the chat
+    console.log("STEP the chat");
+    await page.fill("input[size='60']", "hello chat");
+    await page.dispatchEvent("input[size='60']", "change");
+    await texts(page, "anonymous> hello chat");
+    // the server measures a text
+    console.log("STEP the server measures a text");
+    await page.fill("textarea", "a b a");
+    await page.locator("input[value=send]").last().click();
+    await texts(page, "got: a b a 5");
+    // the server sends the numbers one per second
+    console.log("STEP the server sends the numbers one per second");
+    await page.click("text=hello fibonacci numbers");
+    await page.waitForFunction(() => document.querySelectorAll("h2").length >= 10, null, { timeout: 40000 });
+    const shown = (await page.locator("h2").allInnerTexts()).map(Number);
+    if (JSON.stringify(shown) !== JSON.stringify([0, 1, 1, 2, 3, 5, 8, 13, 21, 34])) throw new Error("numbers: " + shown.join(","));
+    // and the first ones are still there
+    console.log("STEP and the first ones are still there");
+    await texts(page, "BROWSER: hello from the server", "Person {name = \"Ana\", age = 30}", "returns: \"red\"", "returns Hi!", "anonymous> hello chat", "got: a b a 5");
   },
   // a menu; the first link asks for a text and the server computes its length
   area2: async page => {

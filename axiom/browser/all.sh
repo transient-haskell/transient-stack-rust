@@ -8,7 +8,7 @@ for t in static_page:static click:click widget:widget form:form widgets:widgets 
   if $D/run.sh $ex $name 2>&1 < /dev/null | grep -q "BROWSER ok"; then echo "PASS  $name"; else echo "FAIL  $name"; fails=$((fails+1)); fi
 done
 # the programs that call the server through a WebSocket: a server (native) and a browser (wasm)
-for t in remote:remote area2:area2 webfib:webfib; do
+for t in remote:remote area2:area2 webfib:webfib master:master; do
   name=${t%%:*}; test=${t##*:}
   if $D/remote.sh $name $test 2>&1 < /dev/null | grep -q "BROWSER ok"; then echo "PASS  $test (server)"; else echo "FAIL  $test (server)"; fails=$((fails+1)); fi
 done

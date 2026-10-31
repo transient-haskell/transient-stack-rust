@@ -53,7 +53,7 @@ fn measure(iters: u64, mut f: impl FnMut()) -> (f64, f64) {
 fn row(name: &str, steps: u32, (ns, allocs): (f64, f64), base: Option<f64>) {
     let per = ns / steps as f64;
     let ratio = base.map_or(String::new(), |b| format!("   x{:.1} vs base", ns / b));
-    println!("  {name:<50} {ns:>10.1} ns  {per:>8.1} ns/paso  {allocs:>6.1} reservas{ratio}");
+    println!("  {name:<50} {ns:>10.1} ns  {per:>8.1} ns/step  {allocs:>6.1} allocations{ratio}");
 }
 
 fn section(t: &str) {
@@ -82,7 +82,7 @@ fn main() {
     let dynchain = measure(2_000_000, || {
         black_box(fs.iter().fold(seed(), |a, f| f(a)));
     });
-    row("cadena de Box<dyn Fn> (llamada indirecta)", 8, dynchain, None);
+    row("chain of Box<dyn Fn> (indirect call)", 8, dynchain, None);
 
     let t = tdo! {
         let a = lift_io(|| black_box(1u64) + 1);
@@ -98,10 +98,10 @@ fn main() {
     let chain = measure(500_000, || {
         black_box(t.run(&mut ctx));
     });
-    row("tdo! de 8 pasos (Trans, solo run)", 8, chain, None);
+    row("tdo! of 8 steps (Trans, run only)", 8, chain, None);
 
     // ------------------------------------------------------------------------------------------------
-    section("2. un solo paso: pure / lift_io / bind / map");
+    section("2. one step: pure / lift_io / bind / map");
     let p = pure(1u64);
     let mut ctx = Ctx::new();
     row("pure(1).run", 1, measure(2_000_000, || { black_box(p.run(&mut ctx)); }), None);
@@ -115,20 +115,20 @@ fn main() {
     let o = or(pure(1u64), pure(2u64));
     row("pure | pure  (first term gives a value)", 1, measure(1_000_000, || { black_box(o.run(&mut ctx)); }), None);
     let o2 = or(empty::<u64>(), pure(2u64));
-    row("empty | pure (cae a la segunda)", 1, measure(1_000_000, || { black_box(o2.run(&mut ctx)); }), None);
+    row("empty | pure (falls to the second)", 1, measure(1_000_000, || { black_box(o2.run(&mut ctx)); }), None);
     let ap = lift2(|a: u64, b: u64| a + b, pure(1u64), pure(2u64));
     let apc = measure(300_000, || { black_box(ap.run(&mut ctx)); });
     row("lift2(+, pure, pure)  (a + b)", 1, apc, None);
 
     // ------------------------------------------------------------------------------------------------
-    section("4. hilos: abduce frente a std::thread::spawn");
+    section("4. threads: abduce against std::thread::spawn");
     let spawn_join = measure(20_000, || {
         std::thread::spawn(|| black_box(1u64)).join().unwrap();
     });
     row("std::thread::spawn + join", 1, spawn_join, None);
     let t0 = threads(0, tdo! { abduce(); lift_io(|| black_box(1u64)) });
     let mut ctx0 = Ctx::new();
-    row("threads(0): abduce en el mismo hilo (sin hilo)", 1, measure(300_000, || { black_box(t0.run(&mut ctx0)); }), None);
+    row("threads(0): abduce in the same thread (no thread)", 1, measure(300_000, || { black_box(t0.run(&mut ctx0)); }), None);
     let t1 = tdo! { abduce(); lift_io(|| black_box(1u64)) };
     let abd = measure(20_000, || {
         black_box(keep_all(t1.clone()));
@@ -136,12 +136,12 @@ fn main() {
     row("keep_all(abduce >> lift_io): one thread + tree + wait", 1, abd, Some(spawn_join.0));
 
     // ------------------------------------------------------------------------------------------------
-    section("5. coste fijo de keep_all sin hilos");
+    section("5. fixed cost of keep_all without threads");
     let k = pure(1u64);
     row("keep_all(pure(1))", 1, measure(50_000, || { black_box(keep_all(k.clone())); }), None);
 
     // ------------------------------------------------------------------------------------------------
-    section("6. flujo de 10 000 eventos (parallel) frente a un bucle");
+    section("6. stream of 10 000 events (parallel) against a loop");
     let events = 10_000u64;
     let plain_loop = measure(200, || {
         let mut s = 0u64;
@@ -150,7 +150,7 @@ fn main() {
         }
         black_box(s);
     });
-    row("bucle normal de 10 000 iteraciones", events as u32, plain_loop, None);
+    row("plain loop of 10 000 iterations", events as u32, plain_loop, None);
     let sync_stream = measure(20, || {
         let n = AtomicU64::new(0);
         let t = threads(
@@ -162,7 +162,7 @@ fn main() {
         );
         black_box(keep_all(t));
     });
-    row("parallel + threads(0): cada evento en el mismo hilo", events as u32, sync_stream, None);
+    row("parallel + threads(0): each event in the same thread", events as u32, sync_stream, None);
     let plain_threads_ns = {
         let (ns, _) = measure(3, || {
             let hs: Vec<_> = (0..events).map(|_| std::thread::spawn(|| black_box(1u64))).collect();
@@ -178,11 +178,11 @@ fn main() {
         };
         black_box(keep_all(t));
     });
-    row("parallel normal: un hilo por evento", events as u32, thread_stream, Some(plain_threads_ns));
+    row("plain parallel: one thread per event", events as u32, thread_stream, Some(plain_threads_ns));
     row("std::thread::spawn por evento (referencia)", events as u32, (plain_threads_ns, 0.0), None);
 
     // ------------------------------------------------------------------------------------------------
-    section("7. EVar: una escritura con un lector");
+    section("7. EVar: one write with one reader");
     let ev = EVar::<u64>::new();
     let hits = std::sync::Arc::new(AtomicU64::new(0));
     let h2 = hits.clone();
@@ -192,13 +192,13 @@ fn main() {
     row("EVar::write with 1 reader (inline continuation)", 1, measure(200_000, || ev.write(black_box(1))), None);
     black_box(hits.load(Ordering::Relaxed));
     let cb: Box<dyn Fn(u64) + Send + Sync> = Box::new(|v| { black_box(v); });
-    row("referencia: llamar a una Box<dyn Fn>", 1, measure(5_000_000, || cb(black_box(1))), None);
+    row("reference: calling a Box<dyn Fn>", 1, measure(5_000_000, || cb(black_box(1))), None);
 
     // ------------------------------------------------------------------------------------------------
     section("8. overhead of a tdo! step depending on the work done by that step");
     let step = chain.0 / 8.0;
-    println!("  (coste medido por paso: {step:.0} ns)");
+    println!("  (cost measured per step: {step:.0} ns)");
     for work_ns in [10.0, 100.0, 1_000.0, 10_000.0, 100_000.0] {
-        println!("  paso que trabaja {work_ns:>9.0} ns -> sobrecoste de tdo! {:>6.2} %", 100.0 * step / work_ns);
+        println!("  step that works {work_ns:>9.0} ns -> overhead of tdo! {:>6.2} %", 100.0 * step / work_ns);
     }
 }

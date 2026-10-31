@@ -23,7 +23,7 @@
 
 use transient_core::*;
 
-fn app() -> Cloud<()> {
+pub fn app() -> Cloud<()> {
     cdo! {
         // the entry point: the first response says what to do
         minput::<(), _>("start", "Welcome");
