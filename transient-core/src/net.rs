@@ -78,6 +78,7 @@ pub fn msend(conn: &Connection, body: &str) {
             s.write_all(format!("{}{}", body.len(), body).as_bytes()).expect("msend: connection broken");
         }
         Some(ConnKind::Http(s)) => s.send(body),
+        Some(ConnKind::WebSocket(s)) => ws::write_text(&mut *s.lock().unwrap(), body).expect("msend: connection broken"),
         Some(ConnKind::Self_) => {}
         None => panic!("msend out of connection context: use wormhole to connect"),
     }
@@ -324,10 +325,15 @@ fn serve_connection(stream: Arc<Mutex<Option<TcpStream>>>) -> Trans<()> {
 }
 
 /// Serves the requests of an HTTP client: each one goes on in its own thread (`parMany cutHTTPRequest`)
-fn serve_http(ctx: &mut Ctx, stream: TcpStream, reader: BufReader<TcpStream>, first_line: String) -> Option<()> {
+fn serve_http(ctx: &mut Ctx, stream: TcpStream, mut reader: BufReader<TcpStream>, first_line: String) -> Option<()> {
+    // the first request tells whether it is a browser that opens a WebSocket (`isWebSocketsReq`)
+    let first_request = read_request(&mut reader, Some(first_line))?;
+    if let Some(key) = ws::upgrade_key(&first_request.head) {
+        return serve_websocket(ctx, stream, reader, key);
+    }
     let reader = Arc::new(Mutex::new(reader));
-    let first = Mutex::new(Some(first_line));
-    let requests = parallel(move || match read_request(&mut reader.lock().unwrap(), first.lock().unwrap().take()) {
+    let first = Mutex::new(Some(first_request));
+    let requests = parallel(move || match first.lock().unwrap().take().or_else(|| read_request(&mut reader.lock().unwrap(), None)) {
         Some(r) => StreamData::More(r),
         None => StreamData::Done,
     });
@@ -336,6 +342,37 @@ fn serve_http(ctx: &mut Ctx, stream: TcpStream, reader: BufReader<TcpStream>, fi
         [stream]
         let sd = requests;
         serve_request(stream, sd)
+    }
+    .run(ctx)
+}
+
+/// A browser opened a WebSocket: the messages of the nodes go in text frames (`Node2Web`). The browser is a node of its own,
+/// `webnode`, that this one knows only while the connection lives.
+fn serve_websocket(ctx: &mut Ctx, stream: TcpStream, reader: BufReader<TcpStream>, key: String) -> Option<()> {
+    (&stream).write_all(ws::handshake_response(&key).as_bytes()).ok()?;
+    let my = ctx.get::<MyNode>().expect("listen: use init_node").0.clone();
+    let id = gen_new_id();
+    let writer = Arc::new(Mutex::new(stream));
+    let conn = Connection {
+        id,
+        my_node: Arc::new(Mutex::new(my)),
+        remote_node: Arc::new(Mutex::new(Some(Node { host: "webnode".into(), port: id as u16 }))),
+        kind: Arc::new(Mutex::new(Some(ConnKind::WebSocket(writer.clone())))),
+        calling: false,
+        synchronous: false,
+    };
+    ctx.set(conn.clone());
+    let reader = Mutex::new(reader);
+    let frames = parallel(move || match ws::read_text(&mut *reader.lock().unwrap(), &mut ws::SharedWriter(writer.clone())) {
+        Some(m) => StreamData::More(m),
+        None => {
+            *conn.kind.lock().unwrap() = None;
+            StreamData::Done
+        }
+    });
+    tdo! {
+        let sd = frames;
+        process_frame(sd)
     }
     .run(ctx)
 }

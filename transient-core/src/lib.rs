@@ -29,6 +29,7 @@ mod node;
 mod utils;
 mod web;
 mod wormhole;
+mod ws;
 mod ops;
 mod parse;
 mod react;

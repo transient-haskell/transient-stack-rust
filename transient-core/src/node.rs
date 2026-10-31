@@ -28,6 +28,8 @@ pub enum ConnKind {
     Net(Arc<Mutex<std::net::TcpStream>>),
     /// a TCP socket to an HTTP client (`HTTP2Node`): what is sent is written as it is
     Http(Arc<HttpSock>),
+    /// a WebSocket to a browser (`Node2Web`): each message is a text frame
+    WebSocket(Arc<Mutex<std::net::TcpStream>>),
 }
 
 /// The connection in the state (`Connection`). The cells are shared among the branches that inherit it.
