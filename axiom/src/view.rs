@@ -291,7 +291,16 @@ pub fn wpure<A: Clone + Send + Sync + 'static>(a: A) -> Widget<A> {
 
 /// Builds in the page what the widget draws, where the previous `render` left its line, and gives the value of the widget
 /// (`render`). After an event, the rendering of the `render`s that follow is deleted: they are drawn again.
-pub fn render<A: Clone + Send + Sync + 'static>(w: Widget<A>) -> Trans<A> {
+pub fn render<A: Clone + Send + Sync + 'static>(_w: Widget<A>) -> Trans<A> {
+    // the server has no page: what the browser renders, the server only follows from the log
+    #[cfg(not(target_arch = "wasm32"))]
+    return empty();
+    #[cfg(target_arch = "wasm32")]
+    render_in_page(_w)
+}
+
+#[cfg(target_arch = "wasm32")]
+fn render_in_page<A: Clone + Send + Sync + 'static>(w: Widget<A>) -> Trans<A> {
     let w = w.0;
     // the line where it builds (the first time, a new one in the body) and the identifiers of the next line
     let prepare = Trans::new(|ctx| {
@@ -317,6 +326,7 @@ pub fn render<A: Clone + Send + Sync + 'static>(w: Widget<A>) -> Trans<A> {
     }
 }
 
+#[cfg(target_arch = "wasm32")]
 /// Builds what the widget left in the line, followed by the empty element where the next `render` goes
 fn draw_in(id1: String, id2: String) -> Trans<()> {
     Trans::new(move |ctx| {
@@ -327,6 +337,7 @@ fn draw_in(id1: String, id2: String) -> Trans<()> {
     })
 }
 
+#[cfg(target_arch = "wasm32")]
 /// After an event what follows is drawn again; the next line is the empty element
 fn finish_render<A: Clone + Send + Sync + 'static>(level: usize, id2: String, r: A) -> Trans<A> {
     Trans::new(move |ctx| {

@@ -100,6 +100,37 @@ const steps = {
   },
   // the browser calls the server with at_remote and shows the answer
   remote: async page => { await texts(page, "BROWSER: hello from the server"); },
+  // a menu; the first link asks for a text and the server computes its length
+  area2: async page => {
+    await page.click("text=link-one", { timeout: 25000 });
+    await page.waitForSelector("textarea", { timeout: 30000 });
+    await page.fill("textarea", "a b a");
+    await page.click("input[value=send]");
+    await texts(page, "got: a b a 5");
+  },
+  // the name has a default value: only the message changes; the field of the name is on the page
+  chat1b: async page => {
+    await page.waitForSelector("input[size='60']", { timeout: 30000 });
+    if ((await page.locator("input[size='10']").count()) !== 1) throw new Error("the field of the name is not on the page");
+    await page.fill("input[size='60']", "hello chat");
+    await page.dispatchEvent("input[size='60']", "change");
+    await texts(page, "anonymous> hello chat");
+  },
+  // the name is edited (its change event) and then the message changes
+  chat1e: async page => {
+    await page.waitForSelector("input[size='60']", { timeout: 30000 });
+    await page.fill("input[size='10']", "Ana");
+    await page.dispatchEvent("input[size='10']", "change");
+    await page.fill("input[size='60']", "hello chat");
+    await page.dispatchEvent("input[size='60']", "change");
+    await texts(page, "Ana> hello chat");
+  },
+  chat2: async page => {
+    await page.waitForSelector("input[size='60']", { timeout: 30000 });
+    await page.fill("input[size='60']", "hello chat");
+    await page.dispatchEvent("input[size='60']", "change");
+    await texts(page, "anonymous> hello chat");
+  },
   // the monad of the widgets
   calc: async page => { await texts(page, "RESULT 20"); },
   // the whole page of widgets.hs: a click in a checkbox does not delete the select nor the link

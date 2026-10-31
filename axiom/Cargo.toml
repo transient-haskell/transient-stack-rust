@@ -74,3 +74,18 @@ crate-type = ["cdylib"]
 
 [[example]]
 name = "remote_server"
+
+[[example]]
+name = "area2_browser"
+crate-type = ["cdylib"]
+
+[[example]]
+name = "area2_server"
+
+[[example]]
+name = "chat1"
+crate-type = ["cdylib"]
+
+[[example]]
+name = "chat2"
+crate-type = ["cdylib"]

@@ -107,6 +107,24 @@ cargo install wasm-bindgen-cli --version 0.2.130
 WASM_BINDGEN=wasm-bindgen axiom/browser/all.sh   # PASS/FAIL for each scenario
 ```
 
+The browser calls the server through a WebSocket (`at_remote`, `run_at`): the server accepts them on the port where it serves the
+page, and the messages of the nodes go in text frames. The program is the same in both (`on_browser` / `on_server` choose the part):
+`axiom/examples/remote` and `area2` are a server (native) and a browser (wasm) that run one source.
+
+```rust
+// axiom/examples/remote/app.rs
+pub fn app() -> Cloud<()> {
+    on_browser(cdo! {
+        let r = at_remote(cdo! {
+            local_io(|| println!("SERVER: request received"));
+            local_io(|| "hello from the server".to_string())
+        });
+        local(render(raw_html(p(format!("BROWSER: {r}")))))
+    })
+}
+// the server:  keep(init_node(app()))          the browser:  run(init_browser_app(app()))
+```
+
 ## Build and test
 
 Rust 1.85 or newer. No system libraries.
@@ -142,8 +160,9 @@ one has none.
 
 ## What is not ported
 
-* TLS (nodes and HTTPS) and WebSockets. Because of the second, the code of the browser can not call the server yet (`atRemote`
-  from a widget), nor can the formulas of the spreadsheet cells (`scell`, `calc`, `gcell`) run there.
+* TLS (nodes and HTTPS).
+* The formulas of the spreadsheet cells of Axiom (`scell`, `calc`, `gcell`): they need the server to keep the state of the cells
+  for all the nodes (`setCloudState`).
 * `editW` (the editor of the page) of Axiom.
 * `connect'` (exchange of the lists of nodes when a node is added), the node services, the REST `api` and `relay`.
 * `config` and `clear` of `Job.hs`.
