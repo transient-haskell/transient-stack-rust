@@ -67,3 +67,10 @@ crate-type = ["cdylib"]
 [[example]]
 name = "at_page"
 crate-type = ["cdylib"]
+
+[[example]]
+name = "remote_browser"
+crate-type = ["cdylib"]
+
+[[example]]
+name = "remote_server"

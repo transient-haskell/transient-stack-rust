@@ -110,7 +110,7 @@ pub fn teleport() -> Cloud<()> {
                         *conn.my_node.lock().unwrap() = remote;
                         Some(())
                     }
-                    Some(ConnKind::Net(_) | ConnKind::Http(_) | ConnKind::WebSocket(_)) => send_and_leave(ctx, &conn, &log),
+                    Some(ConnKind::Net(_) | ConnKind::Http(_) | ConnKind::WebSocket(_) | ConnKind::Web2Node(_)) => send_and_leave(ctx, &conn, &log),
                     None if !log.recover => {
                         reconnect_if_closed(ctx, &conn);
                         send_and_leave(ctx, &conn, &log)

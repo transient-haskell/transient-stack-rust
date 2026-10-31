@@ -9,7 +9,8 @@
 //! * A `collectc` makes the closure keep every path that reached it (`Fragment::Collect`).
 
 use super::*;
-use std::time::{Duration, Instant};
+use std::time::Duration;
+use web_time::Instant;
 
 /// A stretch of the log between two continuation points (`FragmentType`): one path, or all the paths that a
 /// `collectc` has gathered in a closure (`Collect`, oldest last)

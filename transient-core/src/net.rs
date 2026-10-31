@@ -79,9 +79,17 @@ pub fn msend(conn: &Connection, body: &str) {
         }
         Some(ConnKind::Http(s)) => s.send(body),
         Some(ConnKind::WebSocket(s)) => ws::write_text(&mut *s.lock().unwrap(), body).expect("msend: connection broken"),
+        Some(ConnKind::Web2Node(id)) => browser_send(id, body),
         Some(ConnKind::Self_) => {}
         None => panic!("msend out of connection context: use wormhole to connect"),
     }
+}
+
+#[cfg(target_arch = "wasm32")]
+use crate::browser::send as browser_send;
+#[cfg(not(target_arch = "wasm32"))]
+fn browser_send(_: usize, _: &str) {
+    unreachable!("a connection from the browser to its server exists only in the browser")
 }
 
 type Reader = Arc<Mutex<BufReader<TcpStream>>>;
@@ -124,13 +132,14 @@ pub fn set_cluster_cookie(cookie: &str) {
     *cluster_cookie().lock().unwrap() = cookie.to_string();
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn handshake_line(my: &Node) -> String {
     format!("CLOS {} b \r\nHost: {}\r\nPort: {}\r\n\r\n", cluster_cookie().lock().unwrap(), my.host, my.port)
 }
 
 /// The nodes that already have an open connection (the pool of `mconnect`)
 #[derive(Default)]
-pub(crate) struct Pool(Mutex<HashMap<Node, Connection>>);
+pub(crate) struct Pool(pub(crate) Mutex<HashMap<Node, Connection>>);
 
 /// What is done with each message that arrives through a connection (`processMessage`): it is handed to the
 /// continuation point it is addressed to
@@ -209,6 +218,7 @@ fn process_frame(sd: StreamData<String>) -> Trans<()> {
 }
 
 /// Opens a TCP connection to `node` and does the handshake
+#[cfg(not(target_arch = "wasm32"))]
 fn open_socket(my: &Node, node: &Node) -> TcpStream {
     let mut stream = TcpStream::connect((node.host.as_str(), node.port))
         .unwrap_or_else(|e| throw(ConnectionError { msg: format!("no connection: {e}"), node: node.clone() }));
@@ -220,6 +230,7 @@ fn open_socket(my: &Node, node: &Node) -> TcpStream {
 }
 
 /// Starts the thread that reads the responses of a connection, with that connection in its state
+#[cfg(not(target_arch = "wasm32"))]
 fn watch_connection(ctx: &mut Ctx, conn: &Connection, stream: TcpStream, pool: Arc<Pool>) {
     let old = ctx.get::<Connection>();
     ctx.set(conn.clone());
@@ -231,6 +242,7 @@ fn watch_connection(ctx: &mut Ctx, conn: &Connection, stream: TcpStream, pool: A
 }
 
 /// Connects to `node`, or reuses the open connection (`mconnect`)
+#[cfg(not(target_arch = "wasm32"))]
 pub fn mconnect(node: Node) -> Trans<Connection> {
     Trans::new(move |ctx| {
         let pool = (*ctx.get::<Arc<Pool>>().expect("mconnect: use init_node")).clone();
@@ -256,6 +268,7 @@ pub fn mconnect(node: Node) -> Trans<Connection> {
 
 /// If the other end closed the connection, opens it again (the node may have been restarted). The connection keeps its
 /// identity, so what is indexed by it (the last closure reached) is still valid.
+#[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn reconnect_if_closed(ctx: &mut Ctx, conn: &Connection) {
     if conn.kind.lock().unwrap().is_some() {
         return;

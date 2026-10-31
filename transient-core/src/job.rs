@@ -174,7 +174,7 @@ pub fn fork_cloud(x: Cloud<()>) -> Cloud<()> {
 
 /// The current time in microseconds (`getMicroSeconds`)
 pub fn get_micro_seconds() -> u64 {
-    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_micros() as u64)
+    web_time::SystemTime::now().duration_since(web_time::UNIX_EPOCH).map_or(0, |d| d.as_micros() as u64)
 }
 
 /// The state of a thread: what `collectc` joins when its branches end (the `PolyMap` of the original, with the log in it)

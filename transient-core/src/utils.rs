@@ -13,7 +13,7 @@ pub fn init_node_at(node: Node) -> Trans<()> {
 }
 
 /// Sets this node and the base connection (`defConnection`)
-fn init_state(node: Node, table: Arc<Closures>) -> Trans<()> {
+pub(crate) fn init_state(node: Node, table: Arc<Closures>) -> Trans<()> {
     Trans::new(move |ctx| {
         ctx.set(MyNode(node.clone()));
         ctx.set(NodeList(Arc::new(Mutex::new(vec![node.clone()]))));
@@ -186,4 +186,28 @@ pub fn init_node_def<A: Loggable + Send + Sync + 'static>(host: &str, port: u16,
 fn start_node<A: Loggable + Send + Sync + 'static>(node: Node, app: Cloud<A>) -> Trans<A> {
     println!("(\"trying port\",(\"{}\",{},[]))", node.host, node.port);
     init_web_app_in_with(std::path::Path::new(".tcachedata"), SyncPolicy::from_env(), node, app)
+}
+
+/// Whether this is the program in the browser (`isBrowserInstance`)
+pub fn is_browser_instance() -> bool {
+    cfg!(target_arch = "wasm32")
+}
+
+/// `x` runs only in the browser. The program is the same in the browser and in the server, and which of them it is is a step
+/// of the log: when the server replays what the browser did, it follows the path of the browser (`onBrowser`).
+pub fn on_browser<A: Loggable + Clone + Send + Sync + 'static>(x: Cloud<A>) -> Cloud<A> {
+    cdo! {
+        [x]
+        let browser = local_io(is_browser_instance);
+        if browser { x.clone() } else { cempty() }
+    }
+}
+
+/// `x` runs only in the server (`onServer`)
+pub fn on_server<A: Loggable + Clone + Send + Sync + 'static>(x: Cloud<A>) -> Cloud<A> {
+    cdo! {
+        [x]
+        let browser = local_io(is_browser_instance);
+        if browser { cempty() } else { x.clone() }
+    }
 }

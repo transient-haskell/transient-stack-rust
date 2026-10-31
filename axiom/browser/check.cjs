@@ -98,6 +98,8 @@ const steps = {
     await page.click("select");
     await texts(page, "bool: false");
   },
+  // the browser calls the server with at_remote and shows the answer
+  remote: async page => { await texts(page, "BROWSER: hello from the server"); },
   // the monad of the widgets
   calc: async page => { await texts(page, "RESULT 20"); },
   // the whole page of widgets.hs: a click in a checkbox does not delete the select nor the link

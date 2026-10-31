@@ -29,6 +29,8 @@ mod node;
 mod utils;
 mod web;
 mod wormhole;
+#[cfg(target_arch = "wasm32")]
+mod browser;
 mod ws;
 mod ops;
 mod parse;
@@ -53,6 +55,8 @@ pub use node::*;
 pub use utils::*;
 pub use web::*;
 pub use wormhole::*;
+#[cfg(target_arch = "wasm32")]
+pub use browser::*;
 pub use ops::*;
 pub use parse::*;
 use parse::ParseContext;

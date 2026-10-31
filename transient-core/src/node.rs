@@ -30,6 +30,8 @@ pub enum ConnKind {
     Http(Arc<HttpSock>),
     /// a WebSocket to a browser (`Node2Web`): each message is a text frame
     WebSocket(Arc<Mutex<std::net::TcpStream>>),
+    /// a WebSocket from the browser to its server (`Web2Node`): the socket is in `browser`, by this number
+    Web2Node(usize),
 }
 
 /// The connection in the state (`Connection`). The cells are shared among the branches that inherit it.
