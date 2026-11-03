@@ -217,7 +217,7 @@ fn add_wait<A: Send + 'static>(compact: bool, app: bool, initial: Log) -> Trans<
         // in an applicative the first term counts as one step whatever it is resolved or not (`lift2`): same hash as the
         // path with its value, so that endpoint names do not depend on whether it was resolved. When the statement leaves
         // nothing but the wait in the log, a replay does not run it: the hash cannot include what the statement did inside
-        // (an applicative, for example, leaves its own hash behind)
+        // (an applicative, for example, leaves its own hash behind); it is the execution of the statement and its wait
         let hash = if app {
             hash_step(initial.hash, HASH_TERM)
         } else if keeps_path {

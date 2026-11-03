@@ -6,7 +6,7 @@ use transient_core::*;
 
 pub fn feature() -> Cloud<()> {
     let entry = box_cell::<String>("msg").attr("size", "60");
-    on_browser(region(cdo! {
+    on_browser(cdo! {
         [entry]
         let (nick, text) = local(render(
             wlift2(
@@ -18,5 +18,5 @@ pub fn feature() -> Cloud<()> {
         ));
         local(render(raw_html(p(format!("{nick}> {text}")))));
         cempty::<()>()
-    }))
+    })
 }

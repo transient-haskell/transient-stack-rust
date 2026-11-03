@@ -93,5 +93,5 @@ pub fn page() -> Trans<()> {
 /// The page, in the browser
 #[allow(dead_code)]
 pub fn feature() -> Cloud<()> {
-    on_browser(region(local(page())))
+    on_browser(local(page()))
 }

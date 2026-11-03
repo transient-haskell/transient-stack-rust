@@ -5,11 +5,11 @@ use axiom::*;
 use transient_core::*;
 
 pub fn feature() -> Cloud<()> {
-    on_browser(region(flow(cdo! {
+    on_browser(cdo! {
         let r = at_remote(cdo! {
             local_io(|| println!("SERVER: request received"));
             local_io(|| "hello from the server".to_string())
         });
         local(render(raw_html(p(format!("BROWSER: {r}")))))
-    })))
+    })
 }

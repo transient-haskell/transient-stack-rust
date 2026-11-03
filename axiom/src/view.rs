@@ -49,24 +49,13 @@ struct Path(Vec<String>);
 /// The identifiers that have been given to elements, in the whole page: the sequence of a state never goes below them
 static NEXT_ID: AtomicUsize = AtomicUsize::new(0);
 
-/// The functionality of the page that is drawing (see `region`): its elements have identifiers of its own
-#[derive(Clone)]
-struct RegionId(usize);
-
-static NEXT_REGION: AtomicUsize = AtomicUsize::new(0);
-
-/// A new identifier for an element: `n0`, `n1`... (`genNewId`; not the `gen_new_id` of the core, which is global to the program).
-/// Inside a `region` it is `g1n0`, `g1n1`...
+/// A new identifier for an element: `n0`, `n1`... (`genNewId`; not the `gen_new_id` of the core, which is global to the program)
 pub fn new_elem_id() -> Trans<String> {
     tdo! {
         let n = gen_id();
-        let region = get_data::<RegionId>();
         lift_io(move || {
             NEXT_ID.fetch_max(n + 1, Ordering::SeqCst);
-            match &region {
-                Some(r) => format!("g{}n{n}", r.0),
-                None => format!("n{n}"),
-            }
+            format!("n{n}")
         })
     }
 }
@@ -302,21 +291,6 @@ pub fn wpure<A: Clone + Send + Sync + 'static>(a: A) -> Widget<A> {
 
 // ---------------------------------------------------------------------------------------------------------------
 // Render
-
-/// `x` draws in a place of the page of its own, after what the functionalities before it have drawn. Without it the first `render`
-/// of `x` goes on from the line where the last `render` before it left its line, with the HTML that it left, and the elements get
-/// the identifiers of the others (a `flow` runs in a thread of its own, whose sequence of identifiers the others do not see).
-pub fn region<A: Loggable + Clone + Send + Sync + 'static>(x: Cloud<A>) -> Cloud<A> {
-    cdo! {
-        [x]
-        on_all(tdo! {
-            del_data::<IdLine>();
-            del_data::<Perch>();
-            set_data(RegionId(NEXT_REGION.fetch_add(1, Ordering::SeqCst)))
-        });
-        x.clone()
-    }
-}
 
 /// Builds in the page what the widget draws, where the previous `render` left its line, and gives the value of the widget
 /// (`render`). After an event, the rendering of the `render`s that follow is deleted: they are drawn again.

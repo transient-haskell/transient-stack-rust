@@ -4,7 +4,7 @@ use axiom::*;
 use transient_core::*;
 
 pub fn feature() -> Cloud<()> {
-    on_browser(region(flow(cdo! {
+    on_browser(cdo! {
         let c = local(render(
             html_before(h1("Area"), html_before(p("Return the frequencies"),
                 text_area("").attr("placeholder", "enter the content").attr("rows", "4").attr("cols", "80").append_html(br())))
@@ -22,5 +22,5 @@ pub fn feature() -> Cloud<()> {
         });
         local(render(raw_html(p(format!("got: {c} {r}")))));
         cempty::<()>()
-    })))
+    })
 }

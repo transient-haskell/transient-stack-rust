@@ -122,34 +122,6 @@ pub fn teleport() -> Cloud<()> {
     }
 }
 
-/// A wormhole to the server of the page whose first call goes to the beginning of the program there, whatever the other calls through
-/// the same connection have done: each functionality of a page that calls the server is a `flow` of its own, and none follows the
-/// path of another. Inside, `at_remote` works as in any wormhole.
-///
-/// The original leaves the first call of a wormhole to "the last closure reached in the connection", which is what a sequence of calls
-/// needs (the second call to a node goes on where the first left it) and what makes two independent ones step on each other.
-pub fn flow<A: Loggable + Clone + Send + Sync + 'static>(comp: Cloud<A>) -> Cloud<A> {
-    wormhole(server_node(), cdo! {
-        [comp]
-        on_all(Trans::new(|ctx| {
-            // in the server, replaying what the browser did, the closure to respond to is the one that the message names
-            if !ctx.log.recover {
-                ctx.set(ClosToRespond(CLOS0.into()));
-            }
-            Some(())
-        }));
-        comp.clone()
-    })
-}
-
-/// The node that serves the page: where the browser calls. In the server it only fills the place: the replay does not use it.
-fn server_node() -> Node {
-    #[cfg(target_arch = "wasm32")]
-    return web_server_node();
-    #[cfg(not(target_arch = "wasm32"))]
-    Node { host: "webserver".into(), port: 0 }
-}
-
 /// The connection to respond to. In a called side whose connection is a `Self` connection (the replay of a job after a
 /// restart, which has no connection to the caller), it is opened to the node of the caller, stored in the closure with
 /// the same key as the closure to respond to (`calledConn`).

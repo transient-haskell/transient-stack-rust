@@ -161,8 +161,7 @@ pub fn master() -> Cloud<()> {
 
 Each example is a function in a file of its own that returns a `Cloud<()>` and knows nothing about the others. The page and the
 server are the lines above: to add a functionality, write its function and add one line (`| my_feature()`). No other example is
-edited, and none is disturbed by it: each one draws in a place of the page of its own (`region`), asks the server in a call of its
-own (`flow`) and keeps its own log. The same file is compiled to the server (native) and to the browser (wasm); the part that is
+edited, and none is disturbed by it. The same file is compiled to the server (native) and to the browser (wasm); the part that is
 for only one of them is marked with `on_server` and `on_browser`.
 
 ```bash

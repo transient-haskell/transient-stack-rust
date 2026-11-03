@@ -10,7 +10,7 @@ fn fibs(count: usize) -> Vec<i64> {
 }
 
 pub fn feature() -> Cloud<()> {
-    on_browser(region(flow(cdo! {
+    on_browser(cdo! {
         local(render(wlink("go".to_string(), h1("hello fibonacci numbers"))));
         let r = at_remote(cdo! {
             let r = local(threads(1, choose(fibs(10))));
@@ -21,5 +21,5 @@ pub fn feature() -> Cloud<()> {
             cpure(r)
         });
         local(render(raw_html(h2(r))))
-    })))
+    })
 }

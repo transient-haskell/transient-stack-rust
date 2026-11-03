@@ -616,9 +616,11 @@ fn inject_next_segment(log: Log, closure: LocalClosure) -> Trans<()> {
             let mode = ctx.mode;
             set_parse_string(&first.as_text()[2..]).run(ctx);
             ctx.mode = mode;
-            // in an applicative, the hash advances as the execution that wrote the "w/" did (see `add_wait` in `logged`): the
-            // statement that was skipped is not replayed, so its step must be applied here
-            let hash = if ctx.is_applicative { hash_step(log.hash, HASH_TERM) } else { ctx.log.hash };
+            // the hash advances as the execution that wrote the "w/" did: the statement that was skipped (the `local` of the teleport
+            // that sent the request, which began at this endpoint) is not replayed, so its steps must be applied here: in an
+            // applicative the term (see `add_wait` in `logged`), if not, the execution of the statement and its wait. Otherwise the
+            // endpoints of the alternative that follows get names different from those that the node that wrote the log gave
+            let hash = if ctx.is_applicative { hash_step(log.hash, HASH_TERM) } else { hash_step(hash_step(log.hash, HASH_EXEC), HASH_WAIT) };
             ctx.log = Log { recover: true, part_log: LogB::default(), rest_log: log.rest_log[1..].to_vec(), hash, ..ctx.log.clone() };
         } else {
             ctx.log = Log {
