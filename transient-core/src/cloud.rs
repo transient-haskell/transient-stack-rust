@@ -43,6 +43,25 @@ pub fn local_io<A: Loggable + Send + Sync + 'static>(f: impl Fn() -> A + Send + 
     local(lift_io(f))
 }
 
+/// Lifts a `Trans` function that takes a `Trans` (`collect`, `threads`...) to `Cloud` (`liftCloud`). Only the calling node goes on:
+/// in the called node the lifted computation ends with the response of its endpoint (nothing has been collected there) and must
+/// not go on with the code that follows
+pub fn lift_cloud<A: Send + 'static, B: Loggable + Clone + Send + Sync + 'static>(f: impl Fn(Trans<A>) -> Trans<B> + Send + Sync + 'static, x: Cloud<A>) -> Cloud<B> {
+    let x = x.un_cloud();
+    // the state at the moment of the continuation: `f` (a `collect`) may go on in another thread
+    let calling = Trans::new(|ctx| Some(ctx.get::<Connection>().map(|c| c.calling).unwrap_or(true)));
+    local(Trans::new(move |ctx| {
+        let calling = calling.clone();
+        tdo! {
+            [calling]
+            let r = f(x.clone());
+            let ok = calling.clone();
+            Trans::new({ let r = r.clone(); move |_| ok.then(|| r.clone()) })
+        }
+        .run(ctx)
+    }))
+}
+
 /// An unlogged step, which is also executed in a replay (`onAll`)
 pub fn on_all<A: Send + 'static>(t: Trans<A>) -> Cloud<A> {
     Cloud(t)

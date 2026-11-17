@@ -84,7 +84,34 @@ pub fn teleport() -> Cloud<()> {
         [setup, entry]
         on_all(setup);
         let lc = on_all(entry);
-        on_all(endpoint_here());
+        on_all(Trans::new({
+            let (log, conn) = lc.clone();
+            move |ctx| {
+                if conn.calling && !log.recover {
+                    notify_called_node(ctx, &conn);
+                }
+                Some(())
+            }
+        }));
+        // The arrival of the call in the called node: the thread that arrives does not go on, the computation goes on by the
+        // message injected in the endpoint. The alternatives after the term of the call belong to the caller, so they must not
+        // be executed here, except if the term is skipped by a "w/" in the log: then it is the alternative which has to run.
+        // In an applicative the next term must run, so nothing is marked there
+        on_all(Trans::new({
+            let (log, conn) = lc.clone();
+            move |ctx| {
+                let (log, calling) = (log.clone(), conn.calling);
+                or(endpoint(None), Trans::new(move |ctx| {
+                    let applicative = ctx.is_applicative;
+                    let skipped = matches!(log.rest_log.first(), Some(Fragment::Text(s)) if s.starts_with("w/"));
+                    if log.recover && !calling && !applicative && !skipped {
+                        ctx.mode = Mode::Remote;
+                    }
+                    (!log.recover).then_some(())
+                }))
+                .run(ctx)
+            }
+        }));
         on_all(Trans::new({
             let (log, conn) = lc.clone();
             move |ctx| {
@@ -99,6 +126,7 @@ pub fn teleport() -> Cloud<()> {
             let (log, conn) = lc.clone();
             move |ctx| {
                 if log.recover {
+                    notify_calling_node(ctx, &conn);
                     return Some(());
                 }
                 let conn = called_conn(ctx, &conn);
@@ -120,6 +148,46 @@ pub fn teleport() -> Cloud<()> {
             }
         }))
     }
+}
+
+/// In the calling node, at the first visit of the endpoint of the call: when no threads are left under it (the caller does not
+/// wait for more answers: a `collect` that has enough), it orders the called node to kill what hangs from the endpoint of the
+/// arrival, which has the same name here and there (`notifyCalledNode`). The visits of an active endpoint do not have its
+/// listener in their scope, so only the first one, which owns it, gives the order
+fn notify_called_node(ctx: &mut Ctx, conn: &Connection) {
+    let prev = ctx.get::<PrevClos>().expect("teleport");
+    let sess = prev.new_session.clone().unwrap_or_else(|| get_sess_closure(&prev.prev).0);
+    let clos = ctx.log.hash.to_string();
+    if closures(ctx).read(&k_local_clos(&sess, &clos)).is_some_and(|c| c.evar.is_some()) {
+        return;
+    }
+    let (conn, wire) = (conn.clone(), Wire { last: true, clos_to: clos, sess_to: sess, clos_from: KILL_CLOSURE.into(), sess_from: get_sess_closure(CLOS0).0, logs: vec![] });
+    on_finish_with(false, move |_| {
+        let (conn, wire) = (conn.clone(), wire.clone());
+        Trans::new(move |_| {
+            msend(&conn, &encode(&wire));
+            Some(())
+        })
+    })
+    .run(ctx);
+}
+
+/// In the called node: when no threads are left under this point, it tells the calling node that nothing more will arrive
+/// from this call, with a `SLast` without log to the closure to respond to. The calling node removes the subscription of
+/// that endpoint (`notifyCallingNode`). It does not open a new thread, so the alternatives that follow keep their hash
+fn notify_calling_node(ctx: &mut Ctx, conn: &Connection) {
+    let Some(ClosToRespond(to_respond)) = ctx.get::<ClosToRespond>().map(|r| (*r).clone()) else { return };
+    let conn = conn.clone();
+    let (sess_to, clos_to) = get_sess_closure(&to_respond);
+    let (sess_from, clos_from) = get_sess_closure(CLOS0);
+    on_finish_with(false, move |_| {
+        let (conn, wire) = (conn.clone(), Wire { last: true, clos_to: clos_to.clone(), sess_to: sess_to.clone(), clos_from: clos_from.clone(), sess_from: sess_from.clone(), logs: vec![] });
+        Trans::new(move |_| {
+            msend(&conn, &encode(&wire));
+            Some(())
+        })
+    })
+    .run(ctx);
 }
 
 /// The connection to respond to. In a called side whose connection is a `Self` connection (the replay of a job after a

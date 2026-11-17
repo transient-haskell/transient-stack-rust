@@ -3,6 +3,12 @@ name = "transient-core"
 version = "0.1.0"
 edition = "2021"
 
+[features]
+default = ["tokio-sched"]
+tokio-sched = ["dep:tokio"]
+# encrypted connections between nodes, and https / wss for the browsers (`Transient.TLS` of the Haskell version)
+tls = ["dep:rustls", "dep:rustls-pki-types"]
+
 [dependencies]
 transient-loggable = { path = "../transient-loggable" }
 serde = { version = "1", features = ["derive"] }
@@ -13,6 +19,9 @@ web-time = "1"
 # the signals of the process: there are none in the browser
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 signal-hook = "0.3"
+tokio = { version = "1", features = ["rt-multi-thread", "time"], optional = true }
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"], optional = true }
+rustls-pki-types = { version = "1", features = ["std"], optional = true }
 
 # the bridge with the event loop of the browser
 [target.'cfg(target_arch = "wasm32")'.dependencies]

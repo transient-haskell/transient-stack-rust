@@ -173,7 +173,16 @@ fn wait_events_continues_each_event_in_its_own_thread() {
     thread::spawn(move || {
         let t = tdo! { [ids2]
             let i = wait_events(src);
-            lift_io(move || { ids2.lock().unwrap().push(thread::current().id()); i })
+            // each continuation waits for the other two to have started: they can only all be waiting at once if they run at the same
+            // time in different threads, whether a task is a thread of the system or a task of a pool
+            lift_io(move || {
+                ids2.lock().unwrap().push(thread::current().id());
+                let t0 = std::time::Instant::now();
+                while ids2.lock().unwrap().len() < 3 && t0.elapsed() < Duration::from_secs(4) {
+                    thread::sleep(Duration::from_millis(5));
+                }
+                i
+            })
         };
         let mut ctx = Ctx::new();
         tdo! {

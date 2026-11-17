@@ -25,11 +25,11 @@ pub enum ConnKind {
     /// a call from a node to itself: no network
     Self_,
     /// a TCP socket to another node (`Node2Node`)
-    Net(Arc<Mutex<std::net::TcpStream>>),
+    Net(Arc<Mutex<Stream>>),
     /// a TCP socket to an HTTP client (`HTTP2Node`): what is sent is written as it is
     Http(Arc<HttpSock>),
     /// a WebSocket to a browser (`Node2Web`): each message is a text frame
-    WebSocket(Arc<Mutex<std::net::TcpStream>>),
+    WebSocket(Arc<Mutex<Stream>>),
     /// a WebSocket from the browser to its server (`Web2Node`): the socket is in `browser`, by this number
     Web2Node(usize),
 }

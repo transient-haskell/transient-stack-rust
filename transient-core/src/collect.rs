@@ -25,7 +25,11 @@ pub fn collect_for<A: Send + 'static>(n: usize, time: Option<Duration>, t: Trans
         // ends the `collect` only once: cancels what is left and goes on, in a thread that hangs from the node
         // of the caller, with the list of results
         let finish: Arc<dyn Fn() + Send + Sync> = {
-            let (results, done, scope, rest) = (results.clone(), done.clone(), scope.clone(), ctx.clone());
+            // the rest goes on as a term that has ended: the hash advances with `HASH_TERM`, so the endpoints that follow get
+            // the same names whatever the threads that gathered the results did
+            let mut rest = ctx.clone();
+            rest.log.hash = hash_step(rest.log.hash, HASH_TERM);
+            let (results, done, scope) = (results.clone(), done.clone(), scope.clone());
             Arc::new(move || {
                 if done.swap(true, Ordering::SeqCst) {
                     return;

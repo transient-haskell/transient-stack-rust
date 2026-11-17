@@ -7,7 +7,7 @@
 
 use super::*;
 use std::io::{BufRead, BufReader, Read, Write};
-use std::net::TcpStream;
+use crate::Stream;
 
 /// The request line and the headers of the HTTP request being served (`HTTPHeaders`)
 #[derive(Clone, Debug, Default)]
@@ -33,7 +33,7 @@ pub struct HttpRequest {
 }
 
 /// Reads one request. `first_line` is the request line if it was already read (to tell nodes from clients).
-pub(crate) fn read_request(reader: &mut BufReader<TcpStream>, first_line: Option<String>) -> Option<HttpRequest> {
+pub(crate) fn read_request(reader: &mut BufReader<Stream>, first_line: Option<String>) -> Option<HttpRequest> {
     let line = match first_line {
         Some(l) => l,
         None => {
@@ -190,7 +190,7 @@ pub(crate) const RESPONSE_HEAD: &str = "HTTP/1.1 200 OK\r\nContent-Type: applica
 
 /// The socket of an HTTP client, and whether the headers of the response are still open
 pub struct HttpSock {
-    stream: Mutex<TcpStream>,
+    stream: Mutex<Stream>,
     head_open: std::sync::atomic::AtomicBool,
 }
 
@@ -201,7 +201,7 @@ impl std::fmt::Debug for HttpSock {
 }
 
 impl HttpSock {
-    pub(crate) fn new(stream: TcpStream) -> HttpSock {
+    pub(crate) fn new(stream: Stream) -> HttpSock {
         HttpSock { stream: Mutex::new(stream), head_open: false.into() }
     }
 

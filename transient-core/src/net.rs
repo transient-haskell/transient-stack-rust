@@ -92,7 +92,7 @@ fn browser_send(_: usize, _: &str) {
     unreachable!("a connection from the browser to its server exists only in the browser")
 }
 
-type Reader = Arc<Mutex<BufReader<TcpStream>>>;
+type Reader = Arc<Mutex<BufReader<Stream>>>;
 
 /// The next message, or `None` if the connection was closed
 fn read_frame(r: &Reader) -> Option<String> {
@@ -170,6 +170,13 @@ pub(crate) fn process_message(ctx: &mut Ctx, w: Wire) {
     };
     let conn = (*ctx.get::<Connection>().expect("Listen: myNode not set, use init_node")).clone();
     let key = k_local_clos(&w.sess_to, &w.clos_to);
+    // the order of the caller to kill what hangs from this endpoint: the computation that the call started
+    if w.clos_from == KILL_CLOSURE {
+        if let Some(cont) = table.read(&key).and_then(|c| c.cont) {
+            cont.kill_children();
+        }
+        return;
+    }
     let lc = table.read(&key).unwrap_or_else(|| panic!("request received for non existent closure {key}"));
     // a closure that is not alive (the node was restarted) is reached from the nearest one that is, replaying the
     // log of the closures in between
@@ -219,9 +226,11 @@ fn process_frame(sd: StreamData<String>) -> Trans<()> {
 
 /// Opens a TCP connection to `node` and does the handshake
 #[cfg(not(target_arch = "wasm32"))]
-fn open_socket(my: &Node, node: &Node) -> TcpStream {
-    let mut stream = TcpStream::connect((node.host.as_str(), node.port))
+fn open_socket(my: &Node, node: &Node) -> Stream {
+    let tcp = TcpStream::connect((node.host.as_str(), node.port))
         .unwrap_or_else(|e| throw(ConnectionError { msg: format!("no connection: {e}"), node: node.clone() }));
+    let mut stream = Stream::connect(tcp, &node.host)
+        .unwrap_or_else(|e| throw(ConnectionError { msg: format!("no secure connection: {e}"), node: node.clone() }));
     stream.write_all(handshake_line(my).as_bytes()).unwrap();
     let mut ok = [0u8; 2];
     stream.read_exact(&mut ok).unwrap();
@@ -231,10 +240,12 @@ fn open_socket(my: &Node, node: &Node) -> TcpStream {
 
 /// Starts the thread that reads the responses of a connection, with that connection in its state
 #[cfg(not(target_arch = "wasm32"))]
-fn watch_connection(ctx: &mut Ctx, conn: &Connection, stream: TcpStream, pool: Arc<Pool>) {
+fn watch_connection(ctx: &mut Ctx, conn: &Connection, stream: Stream, pool: Arc<Pool>) {
     let old = ctx.get::<Connection>();
     ctx.set(conn.clone());
-    fork(read_messages(Arc::new(Mutex::new(BufReader::new(stream))), conn.clone(), Some(pool))).run(ctx);
+    // the reader belongs to the connection, which is shared by all the calls to that node: if it hung from the tree of the first
+    // call, that tree could never become quiet (and a `collect` around the call would never end)
+    free_threads(fork(read_messages(Arc::new(Mutex::new(BufReader::new(stream))), conn.clone(), Some(pool)))).run(ctx);
     match old {
         Some(o) => ctx.set((*o).clone()),
         None => ctx.del::<Connection>(),
@@ -295,15 +306,29 @@ pub fn listen(node: Node) -> Trans<()> {
     }
 }
 
+/// Whether this node has started TLS (`init_tls`)
+fn tls_on() -> bool {
+    #[cfg(all(feature = "tls", not(target_arch = "wasm32")))]
+    return tls_enabled();
+    #[cfg(not(all(feature = "tls", not(target_arch = "wasm32"))))]
+    false
+}
+
 /// The first line of a connection tells what it is: a node (`CLOS <cookie> b`) or an HTTP client
 fn serve_connection(stream: Arc<Mutex<Option<TcpStream>>>) -> Trans<()> {
     Trans::new(move |ctx| {
-        let stream = stream.lock().unwrap().take()?;
+        // a client that does not complete the handshake only loses its own connection
+        let stream = Stream::accept(stream.lock().unwrap().take()?).ok()?;
         let mut reader = BufReader::new(stream.try_clone().unwrap());
         let mut line = String::new();
         reader.read_line(&mut line).ok()?;
         if !line.starts_with("CLOS") {
             return serve_http(ctx, stream, reader, line);
+        }
+        // with TLS on, the connections of other nodes must be encrypted: the cookie does not hide anything on the network
+        if !stream.is_encrypted() && tls_on() {
+            let _ = (&stream).write_all(b"NOK");
+            return None;
         }
         // CLOS <cookie> b \r\nHost: h\r\nPort: p\r\n\r\n
         let (mut host, mut port) = (String::new(), 0u16);
@@ -338,7 +363,7 @@ fn serve_connection(stream: Arc<Mutex<Option<TcpStream>>>) -> Trans<()> {
 }
 
 /// Serves the requests of an HTTP client: each one goes on in its own thread (`parMany cutHTTPRequest`)
-fn serve_http(ctx: &mut Ctx, stream: TcpStream, mut reader: BufReader<TcpStream>, first_line: String) -> Option<()> {
+fn serve_http(ctx: &mut Ctx, stream: Stream, mut reader: BufReader<Stream>, first_line: String) -> Option<()> {
     // the first request tells whether it is a browser that opens a WebSocket (`isWebSocketsReq`)
     let first_request = read_request(&mut reader, Some(first_line))?;
     if let Some(key) = ws::upgrade_key(&first_request.head) {
@@ -361,7 +386,7 @@ fn serve_http(ctx: &mut Ctx, stream: TcpStream, mut reader: BufReader<TcpStream>
 
 /// A browser opened a WebSocket: the messages of the nodes go in text frames (`Node2Web`). The browser is a node of its own,
 /// `webnode`, that this one knows only while the connection lives.
-fn serve_websocket(ctx: &mut Ctx, stream: TcpStream, reader: BufReader<TcpStream>, key: String) -> Option<()> {
+fn serve_websocket(ctx: &mut Ctx, stream: Stream, reader: BufReader<Stream>, key: String) -> Option<()> {
     (&stream).write_all(ws::handshake_response(&key).as_bytes()).ok()?;
     let my = ctx.get::<MyNode>().expect("listen: use init_node").0.clone();
     let id = gen_new_id();

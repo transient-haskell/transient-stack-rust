@@ -177,10 +177,16 @@ pub struct Finish(pub String);
 /// in the last thread that ends. Nested finalizers run from the last registered to the first.
 /// The computation goes on in a new thread (like `abduce`), which is the one that hangs from this point.
 pub fn on_finish(f: impl Fn(&str) -> Trans<()> + Send + Sync + 'static) -> Trans<()> {
+    on_finish_with(true, f)
+}
+
+/// `on_finish` that, with `abduce` false, does not open the new thread: the computation goes on in this one (`onFinish'`).
+/// `teleport` uses it so that the alternatives that follow keep the same path hash
+pub fn on_finish_with(abduce_thread: bool, f: impl Fn(&str) -> Trans<()> + Send + Sync + 'static) -> Trans<()> {
     let f = Arc::new(f);
     tdo! {
         [f]
-        any_threads(abduce());
+        if abduce_thread { any_threads(abduce()) } else { pure(()) };
         register_finish(f)
     }
 }
@@ -189,6 +195,16 @@ pub fn on_finish(f: impl Fn(&str) -> Trans<()> + Send + Sync + 'static) -> Trans
 fn register_finish(f: Arc<impl Fn(&str) -> Trans<()> + Send + Sync + 'static>) -> Trans<()> {
     Trans::new(move |ctx| {
         let (master, done, f) = (ctx.node.clone(), Arc::new(AtomicBool::new(false)), f.clone());
+        // a kill does not end any thread: the ones that were waiting for events are cancelled without running. The finish also
+        // runs when the master becomes quiet that way (Haskell: `onFinish` reacts to `ThreadKilled`). `done` is shared, so it runs once
+        {
+            let (done, f, mut at_registration) = (done.clone(), f.clone(), ctx.clone());
+            master.on_idle(move || {
+                if !done.swap(true, Ordering::SeqCst) {
+                    f("node idle").run(&mut at_registration);
+                }
+            });
+        }
         let register = on_back1(move |Finish(reason)| {
             let (master, done, f) = (master.clone(), done.clone(), f.clone());
             Trans::new(move |ctx| {

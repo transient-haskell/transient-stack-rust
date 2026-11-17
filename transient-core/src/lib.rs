@@ -26,6 +26,9 @@ mod cloud;
 mod closure;
 mod net;
 mod node;
+mod stream;
+#[cfg(all(feature = "tls", not(target_arch = "wasm32")))]
+mod tls;
 mod utils;
 mod web;
 mod wormhole;
@@ -52,6 +55,9 @@ pub use cloud::*;
 pub use closure::*;
 pub use net::*;
 pub use node::*;
+pub use stream::Stream;
+#[cfg(all(feature = "tls", not(target_arch = "wasm32")))]
+pub use tls::{init_tls, init_tls_default, init_tls_verified, tls_enabled};
 pub use utils::*;
 pub use web::*;
 pub use wormhole::*;
@@ -684,7 +690,8 @@ where
         let r1: R1<A> = Arc::default();
         let r2: R2<B> = Arc::default();
 
-        let added_since = move |ctx: &Ctx, n: usize| ctx.log.part_log.0[n..].to_vec();
+        // `drop n`: an endpoint inside a term restarts the partial log, which can then be shorter than `n`
+        let added_since = move |ctx: &Ctx, n: usize| ctx.log.part_log.0.iter().skip(n).cloned().collect::<Vec<_>>();
         let set_log = move |ctx: &mut Ctx, segs: Vec<LogSeg>, h: i64| {
             ctx.log.part_log = LogB(segs);
             ctx.log.hash = h;

@@ -30,7 +30,7 @@ impl State {
     }
 }
 
-pub(crate) struct TNode {
+pub struct TNode {
     id: usize,
     /// labels for debugging (`labelState`)
     label: Mutex<String>,
@@ -241,6 +241,11 @@ impl ThreadHandle {
     /// Cancels this thread and everything that was born from it
     pub fn kill_branch(&self) {
         self.0.kill_branch();
+    }
+    /// Whether anything still hangs from this thread: other threads, or endpoints waiting for messages. A finished computation
+    /// leaves nothing hanging from the point where it started
+    pub fn has_children(&self) -> bool {
+        !self.0.has_no_children()
     }
     /// The thread tree as text
     pub fn show_threads(&self) -> String {

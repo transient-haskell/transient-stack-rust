@@ -16,6 +16,8 @@ fn closure(i: usize, live: bool) -> LocalClosure {
         evar: live.then(EVar::new),
         live,
         caller: None,
+        visits: 1,
+        cont: None,
     }
 }
 

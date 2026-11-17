@@ -51,6 +51,8 @@ impl Default for PrevClos {
 }
 
 pub const CLOS0: &str = "0-0";
+/// The origin of the message with which the caller orders the called node to stop what hangs from an endpoint (`killClosureId`)
+pub const KILL_CLOSURE: &str = "kill";
 
 /// The key of a closure: `<closure>-<session>` (`kLocalClos`)
 pub fn k_local_clos(session: &str, clos: &str) -> String {
@@ -96,6 +98,12 @@ pub struct LocalClosure {
     /// a `run_at`, in the called side). It is persisted: after a restart the connection to the caller does not exist
     /// and the second teleport opens it with this node (`localCaller`).
     pub caller: Option<Node>,
+    /// the visits of a run to this point while its subscription is active (`localVisits`). It is not persisted. The
+    /// subscription is kept until as many final messages as visits have arrived, since each visit expects its own
+    pub visits: usize,
+    /// the thread node where the endpoint was created: what hangs from it is the computation that the endpoint started, and
+    /// it is what the kill order of the caller stops (`localCont`). It is not persisted
+    pub cont: Option<Arc<TNode>>,
 }
 
 /// What of a closure is stored on disk (the TCache file of Haskell): the continuation, the event variable and
@@ -383,7 +391,7 @@ impl Closures {
         }
         let text = std::fs::read_to_string(self.dir.as_ref()?.join(key)).ok()?;
         let s: Stored = serde_json::from_str(&text).ok()?;
-        let lc = LocalClosure { session: s.session, clos: s.clos, prev: s.prev, local_log: LogB::from(s.log), collected: s.collected.map(|c| c.into_iter().map(LogB::from).collect()), source: s.source, evar: None, live: false, caller: s.caller };
+        let lc = LocalClosure { session: s.session, clos: s.clos, prev: s.prev, local_log: LogB::from(s.log), collected: s.collected.map(|c| c.into_iter().map(LogB::from).collect()), source: s.source, evar: None, live: false, caller: s.caller, visits: 1, cont: None };
         map.insert(key.to_string(), Entry { lc: lc.clone(), last_access: Instant::now() });
         Some(lc)
     }
@@ -455,13 +463,15 @@ pub fn get_closures() -> Trans<Arc<Closures>> {
 fn set_log_from_file(logs: Vec<Fragment>) -> Trans<()> {
     let Some((first, rest)) = logs.split_first() else { return pure(()) };
     let rest = rest.to_vec();
+    // a single path goes on in this same thread: a loop would run the whole replay in a copy of the state, and what the replay
+    // registers (the `on_finish` of `teleport`) would never reach the thread that ends
     let paths = match first {
-        Fragment::Text(s) => vec![s.clone()],
-        Fragment::Collect(ps) => ps.iter().rev().cloned().collect(),
+        Fragment::Text(s) => pure(s.clone()),
+        Fragment::Collect(ps) => for_(ps.iter().rev().cloned().collect::<Vec<_>>()),
     };
     tdo! {
         [rest]
-        let path = for_(paths);
+        let path = paths.clone();
         Trans::new(move |ctx| {
             set_parse_string(&path).run(ctx);
             ctx.log.recover = true;
@@ -471,23 +481,48 @@ fn set_log_from_file(logs: Vec<Fragment>) -> Trans<()> {
     }
 }
 
-/// What the reader of a continuation point does when it receives a message (`receive1`)
-fn receive1(ev: EVar<Message>, key: String) -> Trans<()> {
+/// What the reader of a continuation point does when it receives a message (`receive1`). `is_teleport` is true when the point
+/// is the one of a `teleport` (it has no name): only then the session of the responses is adopted; the named points (`minput`)
+/// keep theirs.
+///
+/// The points of the arrival of the request in the called node (the second) and of the return in the calling node (the fourth)
+/// are read once: both have a closure to respond to and are created in a replay. The others stay active.
+fn receive1(is_teleport: bool, ev: EVar<Message>, key: String) -> Trans<()> {
+    // the state on entry: the first point of a call is the one of the caller that is not in a replay
+    let on_entry = Trans::new(|ctx| {
+        let once = ctx.get::<ClosToRespond>().is_some() && ctx.log.recover;
+        // a call to the own node has the sessions already equal: there is nothing to adopt
+        let first_of_call = ctx.get::<Connection>().map(|c| c.calling && !matches!(*c.kind.lock().unwrap(), Some(ConnKind::Self_) | None)).unwrap_or(false) && !ctx.log.recover;
+        Some((once, first_of_call))
+    });
     tdo! {
-        [ev, key]
-        let m = read_evar(&ev);
-        take_message(ev, key, m)
+        [ev, key, on_entry]
+        let (once, first_of_call) = on_entry.clone();
+        let m = Trans::new({ let ev = ev.clone(); move |ctx| (if once { read_evar1(&ev) } else { read_evar(&ev) }).run(ctx) });
+        take_message(is_teleport && first_of_call, ev, key, m)
     }
 }
 
 /// What the continuation point does with the message that it got: the connection, the closure to respond to and the headers
-/// go to the state, and the log of the message is what is replayed
-fn take_message(ev: EVar<Message>, key: String, m: Message) -> Trans<()> {
+/// go to the state, and the log of the message is what is replayed. With `adopt_session`, the endpoints that follow are
+/// created in the session of the remote closure that answered: the names of the endpoints are the same in all the nodes,
+/// and so must be their sessions
+fn take_message(adopt_session: bool, ev: EVar<Message>, key: String, m: Message) -> Trans<()> {
     let logs = m.logs.clone();
     let prelude = Trans::new(move |ctx| {
         if m.last {
-            ev.clean();
-            closures(ctx).update(&key, |lc| lc.evar = None);
+            // each visit of a run expects its own final message: the subscription is removed when the last one arrives
+            let table = closures(ctx);
+            let visits = table.read(&key).map(|lc| lc.visits).unwrap_or(1);            if visits > 1 {
+                table.update(&key, |lc| lc.visits -= 1);
+            } else {
+                ev.clean();
+                table.update(&key, |lc| lc.evar = None);
+            }
+            // the finish of the called node (`notify_calling_node`) carries no log: there is nothing to continue with
+            if m.logs.is_empty() {
+                return None;
+            }
         }
         if let Some(c) = &m.conn {
             let own = ctx.get::<Connection>().expect("receive1: no connection");
@@ -505,6 +540,10 @@ fn take_message(ev: EVar<Message>, key: String, m: Message) -> Trans<()> {
             if !app {
                 let conn_id = ctx.get::<Connection>().expect("receive1: no connection").id;
                 set_last_closure_for_connection(conn_id, k_local_clos(&m.session, &m.clos)).run(ctx);
+            }
+            if adopt_session {
+                let prev = ctx.get::<PrevClos>().expect("receive1");
+                ctx.set(PrevClos { new_session: Some(m.session.clone()), ..(*prev).clone() });
             }
         }
         Some(())
@@ -530,6 +569,9 @@ pub fn endpoint(name: Option<String>) -> Trans<()> {
 
         let table = closures(ctx);
         let existing = table.read(&key);
+        // an active endpoint that a run (not a replay) visits again keeps its single subscription: another one would run
+        // its continuation twice for each message. The visits are counted in `visits`
+        let mut reused = false;
         let closure = match existing {
             Some(lc) => {
                 let closure = if log.part_log.is_null() {
@@ -543,7 +585,13 @@ pub fn endpoint(name: Option<String>) -> Trans<()> {
                     } else {
                         (log.part_log.clone(), None)
                     };
-                    LocalClosure { evar: Some(EVar::new()), live: true, local_log, collected, ..lc.clone() }
+                    if lc.evar.is_some() && !log.recover {
+                        // the endpoint is active: it keeps its subscription, but the response to send is the one of this visit
+                        reused = true;
+                        LocalClosure { local_log, collected, visits: lc.visits + 1, ..lc.clone() }
+                    } else {
+                        LocalClosure { evar: Some(EVar::new()), live: true, local_log, collected, visits: 1, cont: Some(ctx.node.clone()), ..lc.clone() }
+                    }
                 };
                 ctx.set(PrevClos { prev: key.clone(), new_session: None, preserve_path: true, ..(*prev).clone() });
                 // a replay that returns to a point whose continuation is still alive does not replace it: the messages
@@ -568,6 +616,8 @@ pub fn endpoint(name: Option<String>) -> Trans<()> {
                     evar: Some(EVar::new()),
                     live: true,
                     caller,
+                    visits: 1,
+                    cont: Some(ctx.node.clone()),
                 };
                 ctx.set(PrevClos { prev: key.clone(), new_session: None, preserve_path: true, ..(*prev).clone() });
                 table.write(key.clone(), closure.clone());
@@ -576,7 +626,11 @@ pub fn endpoint(name: Option<String>) -> Trans<()> {
         };
 
         let inject_next = inject_next_segment(log.clone(), closure.clone());
-        or(receive1(closure.evar.clone().unwrap(), key.clone()), inject_next).run(ctx)
+        if reused {
+            inject_next.run(ctx)
+        } else {
+            or(receive1(name.is_none(), closure.evar.clone().unwrap(), key.clone()), inject_next).run(ctx)
+        }
     })
 }
 
@@ -652,9 +706,11 @@ pub fn first_cont() -> Trans<()> {
                 evar: Some(ev.clone()),
                 live: true,
                 caller: None,
+                visits: 1,
+                cont: Some(ctx.node.clone()),
             },
         );
-        receive1(ev, CLOS0.into()).run(ctx)
+        receive1(false, ev, CLOS0.into()).run(ctx)
     })
 }
 

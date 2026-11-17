@@ -86,7 +86,7 @@ pub fn main_app() -> Cloud<()> {
 |---|---|
 | `transient-loggable` | The format of the log (`Loggable`): what each value looks like as text, compatible with the Haskell nodes. |
 | `axiom` | The widgets that run in the browser (`GHCJS.HPlay.View`, `Cell`, and Perch, the builder of DOM): they are drawn by Rust compiled to wasm and compose with the same operators. |
-| `transient-core` | Threads and continuations, state, backtracking, indeterminism, the log and the applicative, the distributed layer (closures, endpoints, `run_at`, jobs, `collectc`, nodes over TCP), HTTP/REST with `minput`, the console and the cache of the closures. |
+| `transient-core` | Threads and continuations, state, backtracking, indeterminism, the log and the applicative, the distributed layer (closures, endpoints, `run_at`, jobs, `collectc`, nodes over TCP, optionally under TLS), HTTP/REST with `minput`, the console and the cache of the closures. |
 
 ## Axiom: widgets in the browser
 
@@ -168,6 +168,30 @@ for only one of them is marked with `on_server` and `on_browser`.
 axiom/browser/remote.sh master master      # builds both, serves the page, and a browser (Chromium) uses every functionality in the same page
 ```
 
+## Secure communications (TLS)
+
+`transient-core` has the feature `tls` (off by default; it brings `rustls` with `ring`), the port of `Transient.TLS`:
+
+```rust
+init_tls("cert.pem", "key.pem")      // before `init_node`: the certificate and the key of this node
+```
+
+From then on every connection to another node is encrypted, and the node also accepts `https` and `wss` from the browsers: the
+first byte of a connection (`0x16`, the start of a TLS handshake) tells it from a plain one, and the same port serves both.
+`init_tls_default()` takes `cert.pem` and `key.pem` of the current directory (`initTLS`). A certificate for testing:
+
+```bash
+openssl req -x509 -newkey rsa:2048 -nodes -keyout key.pem -out cert.pem -days 365 -subj "/CN=localhost" \
+        -addext "subjectAltName=DNS:localhost,IP:127.0.0.1" -addext "basicConstraints=critical,CA:FALSE"
+```
+
+Like the Haskell version, `init_tls` encrypts and does not verify who is at the other end: it stops whoever listens to the network,
+not whoever impersonates a node. `init_tls_verified(cert, key, trusted)` also checks that the certificate of the node that is called
+is signed by one of those of the PEM file `trusted` (a self-signed certificate is its own authority, if it is not marked as a
+certificate authority) and is valid for the host that is called.
+
+The code is in `stream.rs` (a `Stream` is a TCP socket or a TLS one, and the network code does not know which) and `tls.rs`.
+
 ## Build and test
 
 Rust 1.85 or newer. No system libraries.
@@ -175,7 +199,14 @@ Rust 1.85 or newer. No system libraries.
 ```bash
 cargo build --examples     # the tests of several processes run the examples
 cargo test --workspace     # about two minutes: some tests start, kill and restart nodes
+cargo test --workspace --features tls   # and the secure communications (`tests/tls.rs`: needs the command `openssl` and `curl`)
 ```
+
+The distributed tests of the Haskell suite (`AssertTests.hs`) are in `tests/distributed.rs` and `tests/cleanup.rs`, with the names of
+the Haskell ones in their documentation, each one in four nodes of the same process. They check also that, when a computation ends,
+nothing hangs from the thread where the calls started (the endpoints of the calls are cleaned), and that a `collect` that has
+enough results stops the called node, also through a chain of calls (`FinishInRemote`, in `distributed.rs`). The map-reduce of
+`checkMapReduce` is not ported.
 
 The tests that start processes use ports that the operating system gives. Do not kill `cargo test` in the middle (a
 `timeout`, for example): the nodes it started keep running.
@@ -203,7 +234,6 @@ one has none.
 
 ## What is not ported
 
-* TLS (nodes and HTTPS).
 * The formulas of the spreadsheet cells of Axiom (`scell`, `calc`, `gcell`): they need the server to keep the state of the cells
   for all the nodes (`setCloudState`).
 * `editW` (the editor of the page) of Axiom.
@@ -220,6 +250,10 @@ one has none.
   answers with an error.
 * `favicon.ico` is served from `./static` (or is a 404); the original takes it as the name of a closure.
 * Strings in the log are JSON; the original writes truncated Latin-1.
+* TLS: only versions 1.3 and 1.2 (the original offers 1.0 to 1.2 with SHA-1 and CBC suites); with TLS on, a node that speaks
+  without encryption is refused (the original accepts it); and `init_tls_verified` verifies the certificate of the node that is called.
+* The cleanup of the endpoints of a call, in the called node and in the caller, and the order to stop what the called node was
+  producing when the caller has no use for it any more, are those of the Haskell version (`notifyCallingNode`, `notifyCalledNode`).
 
 ## License
 

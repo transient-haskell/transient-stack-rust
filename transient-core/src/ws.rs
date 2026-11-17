@@ -73,7 +73,7 @@ pub(crate) fn handshake_response(key: &str) -> String {
 }
 
 /// A socket shared by the thread that reads and the ones that send: it is locked only while it writes
-pub(crate) struct SharedWriter(pub Arc<Mutex<std::net::TcpStream>>);
+pub(crate) struct SharedWriter(pub Arc<Mutex<crate::Stream>>);
 
 impl Write for SharedWriter {
     fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
