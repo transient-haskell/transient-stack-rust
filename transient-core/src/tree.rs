@@ -20,7 +20,8 @@ struct State {
     running: bool,
     /// callbacks waiting for an event: while there is one, the node stays alive
     listeners: usize,
-    children: Vec<Arc<TNode>>,
+    /// by id, which grows with creation: the order of the children is the one they were born in, and one leaves in O(log n)
+    children: std::collections::BTreeMap<usize, Arc<TNode>>,
     hooks: Vec<Hook>,
 }
 
@@ -52,7 +53,7 @@ impl TNode {
             cancelled: AtomicBool::new(parent.is_some_and(|p| p.cancelled())),
         });
         if let Some(p) = parent {
-            p.state.lock().unwrap().children.push(n.clone());
+            p.state.lock().unwrap().children.insert(n.id, n.clone());
         }
         n
     }
@@ -92,7 +93,7 @@ impl TNode {
             if s.running || s.listeners > 0 {
                 return false;
             }
-            s.children.clone()
+            s.children.values().cloned().collect::<Vec<_>>()
         };
         children.iter().all(|c| c.subtree_quiet())
     }
@@ -127,7 +128,7 @@ impl TNode {
             if s.running {
                 return false;
             }
-            s.children.clone()
+            s.children.values().cloned().collect::<Vec<_>>()
         };
         children.iter().all(|c| c.subtree_stopped())
     }
@@ -139,7 +140,7 @@ impl TNode {
     }
 
     fn children(&self) -> Vec<Arc<TNode>> {
-        self.state.lock().unwrap().children.clone()
+        self.state.lock().unwrap().children.values().cloned().collect()
     }
 
     /// Marks the node and everything that hangs from it as cancelled, children first
@@ -201,7 +202,7 @@ impl TNode {
         let here = if std::ptr::eq(self, Arc::as_ptr(me)) { " <--" } else { "" };
         let label = self.label.lock().unwrap().clone();
         out.push_str(&format!("{}#{} {status}{cancelled}{here}{label}\n", "  ".repeat(depth), self.id));
-        let children = s.children.clone();
+        let children: Vec<_> = s.children.values().cloned().collect();
         drop(s);
         children.iter().for_each(|c| c.show(depth + 1, me, out));
     }
@@ -224,7 +225,7 @@ pub(crate) fn settle(node: &Arc<TNode>) {
             return;
         }
         let Some(parent) = cur.parent.clone() else { return };
-        parent.state.lock().unwrap().children.retain(|c| !Arc::ptr_eq(c, &cur));
+        parent.state.lock().unwrap().children.remove(&cur.id);
         cur = parent;
     }
 }

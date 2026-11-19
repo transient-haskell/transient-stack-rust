@@ -198,7 +198,9 @@ pub(crate) fn process_message(ctx: &mut Ctx, w: Wire) {
 /// Reads the messages of a connection; each one goes on in its own thread (`parallelReadHandler`). When the other
 /// end closes it, the connection is marked closed and leaves the pool: the next send opens a new one.
 fn read_messages(reader: Reader, conn: Connection, pool: Option<Arc<Pool>>) -> Trans<()> {
-    let frames = parallel(move || match read_frame(&reader) {
+    let watched = reader.lock().unwrap().get_ref().try_clone().unwrap();
+    let pending = reader.clone();
+    let frames = parallel_socket(watched, move || !pending.lock().unwrap().buffer().is_empty(), move || match read_frame(&reader) {
         Some(m) => StreamData::More(m),
         None => {
             *conn.kind.lock().unwrap() = None;
@@ -227,6 +229,7 @@ fn process_frame(sd: StreamData<String>) -> Trans<()> {
 /// Opens a TCP connection to `node` and does the handshake
 #[cfg(not(target_arch = "wasm32"))]
 fn open_socket(my: &Node, node: &Node) -> Stream {
+    crate::sched::blocking(|| {
     let tcp = TcpStream::connect((node.host.as_str(), node.port))
         .unwrap_or_else(|e| throw(ConnectionError { msg: format!("no connection: {e}"), node: node.clone() }));
     let mut stream = Stream::connect(tcp, &node.host)
@@ -236,6 +239,7 @@ fn open_socket(my: &Node, node: &Node) -> Stream {
     stream.read_exact(&mut ok).unwrap();
     assert_eq!(&ok, b"OK", "connection refused by {node:?}");
     stream
+    })
 }
 
 /// Starts the thread that reads the responses of a connection, with that connection in its state
@@ -302,6 +306,7 @@ pub fn listen(node: Node) -> Trans<()> {
     let accepted = wait_events(move || Arc::new(Mutex::new(Some(listener.accept().expect("accept").0))));
     tdo! {
         let stream = accepted;
+        when_readable(stream.clone());
         serve_connection(stream)
     }
 }
@@ -318,10 +323,11 @@ fn tls_on() -> bool {
 fn serve_connection(stream: Arc<Mutex<Option<TcpStream>>>) -> Trans<()> {
     Trans::new(move |ctx| {
         // a client that does not complete the handshake only loses its own connection
-        let stream = Stream::accept(stream.lock().unwrap().take()?).ok()?;
+        let tcp = stream.lock().unwrap().take()?;
+        let stream = crate::sched::blocking(|| Stream::accept(tcp)).ok()?;
         let mut reader = BufReader::new(stream.try_clone().unwrap());
         let mut line = String::new();
-        reader.read_line(&mut line).ok()?;
+        crate::sched::blocking(|| reader.read_line(&mut line)).ok()?;
         if !line.starts_with("CLOS") {
             return serve_http(ctx, stream, reader, line);
         }
@@ -339,7 +345,7 @@ fn serve_connection(stream: Arc<Mutex<Option<TcpStream>>>) -> Trans<()> {
         }
         loop {
             line.clear();
-            reader.read_line(&mut line).ok()?;
+            crate::sched::blocking(|| reader.read_line(&mut line)).ok()?;
             match line.trim_end().split_once(": ") {
                 Some(("Host", h)) => host = h.into(),
                 Some(("Port", p)) => port = p.parse().expect("port"),
@@ -365,13 +371,16 @@ fn serve_connection(stream: Arc<Mutex<Option<TcpStream>>>) -> Trans<()> {
 /// Serves the requests of an HTTP client: each one goes on in its own thread (`parMany cutHTTPRequest`)
 fn serve_http(ctx: &mut Ctx, stream: Stream, mut reader: BufReader<Stream>, first_line: String) -> Option<()> {
     // the first request tells whether it is a browser that opens a WebSocket (`isWebSocketsReq`)
-    let first_request = read_request(&mut reader, Some(first_line))?;
+    let first_request = crate::sched::blocking(|| read_request(&mut reader, Some(first_line)))?;
     if let Some(key) = ws::upgrade_key(&first_request.head) {
         return serve_websocket(ctx, stream, reader, key);
     }
+    let watched = stream.try_clone().unwrap();
     let reader = Arc::new(Mutex::new(reader));
-    let first = Mutex::new(Some(first_request));
-    let requests = parallel(move || match first.lock().unwrap().take().or_else(|| read_request(&mut reader.lock().unwrap(), None)) {
+    let first = Arc::new(Mutex::new(Some(first_request)));
+    let (pending_first, pending) = (first.clone(), reader.clone());
+    let ready = move || pending_first.lock().unwrap().is_some() || !pending.lock().unwrap().buffer().is_empty();
+    let requests = parallel_socket(watched, ready, move || match first.lock().unwrap().take().or_else(|| read_request(&mut reader.lock().unwrap(), None)) {
         Some(r) => StreamData::More(r),
         None => StreamData::Done,
     });
@@ -390,6 +399,7 @@ fn serve_websocket(ctx: &mut Ctx, stream: Stream, reader: BufReader<Stream>, key
     (&stream).write_all(ws::handshake_response(&key).as_bytes()).ok()?;
     let my = ctx.get::<MyNode>().expect("listen: use init_node").0.clone();
     let id = gen_new_id();
+    let watched = stream.try_clone().unwrap();
     let writer = Arc::new(Mutex::new(stream));
     let conn = Connection {
         id,
@@ -400,8 +410,9 @@ fn serve_websocket(ctx: &mut Ctx, stream: Stream, reader: BufReader<Stream>, key
         synchronous: false,
     };
     ctx.set(conn.clone());
-    let reader = Mutex::new(reader);
-    let frames = parallel(move || match ws::read_text(&mut *reader.lock().unwrap(), &mut ws::SharedWriter(writer.clone())) {
+    let reader = Arc::new(Mutex::new(reader));
+    let pending = reader.clone();
+    let frames = parallel_socket(watched, move || !pending.lock().unwrap().buffer().is_empty(), move || match ws::read_text(&mut *reader.lock().unwrap(), &mut ws::SharedWriter(writer.clone())) {
         Some(m) => StreamData::More(m),
         None => {
             *conn.kind.lock().unwrap() = None;

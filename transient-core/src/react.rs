@@ -141,3 +141,111 @@ where
         or(changes, pure(first)).run(ctx)
     })
 }
+
+/// `parallel(io)` for a socket: the same stream (each `More` goes on in its own thread, and `Done` ends it), but while the socket
+/// has nothing to read **no thread waits**: the continuation stays parked in the reactor, as in `react`, and `io` (which reads
+/// and does not wait) is called when there is data. If `buffered` says that what is already read in memory has the next
+/// message, `io` is called at once. An encrypted socket can not be watched and keeps a thread, as `parallel` does.
+pub(crate) fn parallel_socket<A: Send + 'static>(
+    stream: Stream,
+    buffered: impl Fn() -> bool + Send + Sync + 'static,
+    io: impl Fn() -> StreamData<A> + Send + Sync + 'static,
+) -> Trans<StreamData<A>> {
+    let (io, buffered) = (Arc::new(io), Arc::new(buffered));
+    let stream = Arc::new(stream);
+    Trans::new(move |ctx| {
+        #[cfg(all(unix, not(target_arch = "wasm32"), feature = "tokio-sched"))]
+        if stream.plain_socket().is_some() {
+            if ctx.mode != Mode::Remote {
+                ctx.mode = Mode::Parallel;
+            }
+            ctx.node.add_listener();
+            pump(ctx.clone(), stream.clone(), buffered.clone(), io.clone());
+            return None;
+        }
+        let io = io.clone();
+        parallel(move || io()).run(ctx)
+    })
+}
+
+#[cfg(all(unix, not(target_arch = "wasm32"), feature = "tokio-sched"))]
+fn pump<A: Send + 'static>(
+    cont: Ctx,
+    stream: Arc<Stream>,
+    buffered: Arc<impl Fn() -> bool + Send + Sync + 'static>,
+    io: Arc<impl Fn() -> StreamData<A> + Send + Sync + 'static>,
+) {
+    loop {
+        if cont.node.cancelled() {
+            return;
+        }
+        if !buffered() {
+            let (c, s, b, i) = (cont.clone(), stream.clone(), buffered.clone(), io.clone());
+            if stream.plain_socket().is_some_and(|tcp| crate::sched::on_readable(tcp, Box::new(move || pump_read(c, s, b, i)))) {
+                return;
+            }
+        }
+        if !read_one(&cont, &io) {
+            return;
+        }
+    }
+}
+
+/// The wait is over: reads one message and goes on watching
+#[cfg(all(unix, not(target_arch = "wasm32"), feature = "tokio-sched"))]
+fn pump_read<A: Send + 'static>(
+    cont: Ctx,
+    stream: Arc<Stream>,
+    buffered: Arc<impl Fn() -> bool + Send + Sync + 'static>,
+    io: Arc<impl Fn() -> StreamData<A> + Send + Sync + 'static>,
+) {
+    if cont.node.cancelled() || read_one(&cont, &io) {
+        pump(cont, stream, buffered, io)
+    }
+}
+
+/// Calls `io` once and hands the result to the continuation in a thread of its own. `false` when the stream has ended
+#[cfg(all(unix, not(target_arch = "wasm32"), feature = "tokio-sched"))]
+fn read_one<A: Send + 'static>(cont: &Ctx, io: &Arc<impl Fn() -> StreamData<A> + Send + Sync + 'static>) -> bool {
+    let (event, more) = match crate::sched::blocking(|| io()) {
+        StreamData::More(x) => (Some(StreamData::More(x)), true),
+        last @ StreamData::Last(_) => (Some(last), false),
+        StreamData::Done => (None, false),
+    };
+    if let Some(e) = event {
+        let c = cont.clone();
+        crate::sched::spawn_after(Duration::ZERO, Box::new(move || run_callback(&c, e)));
+    }
+    if !more {
+        cont.node.remove_listener();
+    }
+    more
+}
+
+/// Goes on when the connection that was just accepted has something to read, **without a thread waiting for it**: the
+/// continuation stays parked in the reactor, as in `react`. The first line of a client is then read without waiting.
+/// (A socket that can not be watched goes on at once.)
+pub(crate) fn when_readable(socket: Arc<Mutex<Option<std::net::TcpStream>>>) -> Trans<()> {
+    Trans::new(move |ctx| {
+        #[cfg(all(unix, not(target_arch = "wasm32"), feature = "tokio-sched"))]
+        {
+            let guard = socket.lock().unwrap();
+            let tcp = guard.as_ref()?;
+            ctx.node.add_listener();
+            let cont = ctx.clone();
+            let ready = Box::new({
+                let cont = cont.clone();
+                move || {
+                    run_callback(&cont, ());
+                    cont.node.remove_listener();
+                }
+            });
+            if crate::sched::on_readable(tcp, ready) {
+                return None;
+            }
+            ctx.node.remove_listener();
+        }
+        let _ = &socket;
+        Some(())
+    })
+}

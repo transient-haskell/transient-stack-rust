@@ -8,29 +8,35 @@ use std::time::Duration;
 /// A piece of work: the rest of a computation, with its state
 pub(crate) type Task = Box<dyn FnOnce() + Send + 'static>;
 
-/// Runs `task` in another thread after `delay`
+/// Runs `task` in another thread after `delay`. A task is the rest of a computation: its steps are short and do not wait (what
+/// can block goes in `blocking`), so it runs on a worker of Tokio as it is, and thousands of them share the workers.
 #[cfg(all(not(target_arch = "wasm32"), feature = "tokio-sched"))]
 pub(crate) fn spawn_after(delay: Duration, task: Task) {
-    let current = tokio::runtime::Handle::try_current().ok();
-    let on_worker = current.as_ref().map_or(true, |h| matches!(h.runtime_flavor(), tokio::runtime::RuntimeFlavor::MultiThread));
     let run = async move {
         if !delay.is_zero() {
             tokio::time::sleep(delay).await;
         }
-        if on_worker {
-            tokio::task::block_in_place(task);
-        } else {
-            let _ = tokio::task::spawn_blocking(task);
-        }
+        task()
     };
-    match current {
-        Some(handle) => {
-            handle.spawn(run);
-        }
-        None => {
-            tokio_runtime().spawn(run);
-        }
+    match tokio::runtime::Handle::try_current() {
+        Ok(handle) => handle.spawn(run),
+        Err(_) => tokio_runtime().spawn(run),
+    };
+}
+
+/// Runs `f`, which can block (the `io` of `async_`, `parallel`, `wait_events`), without holding a worker of Tokio: the runtime
+/// hands the worker's queue to another thread while `f` blocks. Outside a worker it is called as it is.
+#[cfg(all(not(target_arch = "wasm32"), feature = "tokio-sched"))]
+pub(crate) fn blocking<A>(f: impl FnOnce() -> A) -> A {
+    match tokio::runtime::Handle::try_current() {
+        Ok(h) if matches!(h.runtime_flavor(), tokio::runtime::RuntimeFlavor::MultiThread) => tokio::task::block_in_place(f),
+        _ => f(),
     }
+}
+
+#[cfg(any(target_arch = "wasm32", not(feature = "tokio-sched")))]
+pub(crate) fn blocking<A>(f: impl FnOnce() -> A) -> A {
+    f()
 }
 
 #[cfg(all(not(target_arch = "wasm32"), feature = "tokio-sched"))]
@@ -40,7 +46,7 @@ fn tokio_runtime() -> &'static tokio::runtime::Runtime {
         let workers = std::thread::available_parallelism().map_or(4, |n| n.get()).max(4);
         tokio::runtime::Builder::new_multi_thread()
             .worker_threads(workers)
-            .enable_time()
+            .enable_all()
             .build()
             .expect("tokio runtime")
     })
@@ -81,4 +87,31 @@ mod browser {
         #[wasm_bindgen(js_name = setTimeout)]
         pub fn set_timeout(task: JsValue, milliseconds: f64);
     }
+}
+
+/// Calls `ready` when the socket `tcp` has data to read (or the other end closed it), without a thread waiting for it:
+/// the wait is in the reactor of Tokio. `ready` is called once; to go on waiting, ask again. It gives `false` if `stream`
+/// can not be watched (encrypted: the bytes of the socket are not the ones of the stream), and then `ready` is not called.
+#[cfg(all(unix, not(target_arch = "wasm32"), feature = "tokio-sched"))]
+pub(crate) fn on_readable(tcp: &std::net::TcpStream, ready: Task) -> bool {
+    use std::os::fd::{AsRawFd, OwnedFd};
+    let Ok(tcp) = tcp.try_clone() else { return false };
+    let handle = tokio::runtime::Handle::try_current().unwrap_or_else(|_| tokio_runtime().handle().clone());
+    handle.spawn(async move {
+        // the `OwnedFd` lives as long as the registration
+        if let Ok(fd) = unsafe { tokio::io::unix::AsyncFd::register_with_interest(OwnedFd::from(tcp), tokio::io::Interest::READABLE) } {
+            // peek does not consume: the reader takes what is there after this returns
+            let _ = fd
+                .async_io(tokio::io::Interest::READABLE, |fd| {
+                    let mut b = [0u8; 1];
+                    match unsafe { libc::recv(fd.as_raw_fd(), b.as_mut_ptr().cast(), 1, libc::MSG_PEEK | libc::MSG_DONTWAIT) } {
+                        -1 => Err(std::io::Error::last_os_error()),
+                        n => Ok(n),
+                    }
+                })
+                .await;
+        }
+        spawn_after(Duration::ZERO, ready);
+    });
+    true
 }

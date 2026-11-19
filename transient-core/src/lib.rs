@@ -347,7 +347,11 @@ pub fn empty<A: Send + 'static>() -> Trans<A> {
     Trans::new(|_| None)
 }
 
-/// Runs an action in the current thread
+/// Runs an action in the current thread.
+///
+/// **It must not block.** The steps of a computation run on the workers of the scheduler, shared by all the tasks: an action
+/// that waits (a sleep, a blocking read, a lock held by another task) holds a worker and, with enough of them, stops the
+/// program. An action that blocks goes in `async_` (or in the `io` of `parallel` / `wait_events`), which runs it where it can wait.
 pub fn lift_io<A: Send + 'static>(f: impl Fn() -> A + Send + Sync + 'static) -> Trans<A> {
     Trans::new(move |_| Some(f()))
 }
@@ -578,7 +582,7 @@ pub fn async_<A: Send + 'static>(io: impl Fn() -> A + Send + Sync + 'static) -> 
     tdo! {
         [io]
         abduce();
-        lift_io(move || io())
+        Trans::new(move |_| Some(sched::blocking(|| io())))
     }
 }
 
@@ -607,7 +611,7 @@ fn stream_loop<A: Send + 'static>(io: Arc<impl Fn() -> StreamData<A> + Send + Sy
         if ctx.node.cancelled() {
             return None;
         }
-        match io() {
+        match sched::blocking(|| io()) {
             StreamData::More(x) => detach(ctx, Box::new(StreamData::More(x))),
             last @ StreamData::Last(_) => return Some(last),
             StreamData::Done => return None,
@@ -815,6 +819,16 @@ where
         ctx.is_applicative = isapp;
         r
     })
+}
+
+/// Another name for `lift2`: composes two computations with a function of their two values
+pub fn compose<A, B, C>(f: impl Fn(A, B) -> C + Send + Sync + 'static, a: Trans<A>, b: Trans<B>) -> Trans<C>
+where
+    A: Clone + Send + Sync + 'static,
+    B: Clone + Send + Sync + 'static,
+    C: Send + 'static,
+{
+    lift2(f, a, b)
 }
 
 impl<A: Add<Output = A> + Clone + Send + Sync + 'static> Add for Trans<A> {

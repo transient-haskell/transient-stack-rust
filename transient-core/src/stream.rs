@@ -20,6 +20,8 @@ enum Inner {
 impl Stream {
     /// A connection without encryption
     pub fn new(tcp: TcpStream) -> Stream {
+        // a response is written in pieces (head, chunks): without this the second piece waits for the ACK of the first (40 ms)
+        let _ = tcp.set_nodelay(true);
         Stream(Inner::Plain(tcp))
     }
 
@@ -46,6 +48,15 @@ impl Stream {
             }
         }
         Ok(Stream::new(tcp))
+    }
+
+    /// The socket, if it is not encrypted
+    pub(crate) fn plain_socket(&self) -> Option<&TcpStream> {
+        match &self.0 {
+            Inner::Plain(s) => Some(s),
+            #[cfg(all(feature = "tls", not(target_arch = "wasm32")))]
+            Inner::Tls(_) => None,
+        }
     }
 
     /// Whether what travels through it is encrypted

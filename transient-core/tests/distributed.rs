@@ -437,6 +437,25 @@ fn check_on_nodes_from_called_node() {
 /// need more, and the called node must stop producing (the `kill` of `notify_called_node`). The call that follows still works.
 /// Haskell only prints the results of `for [1..10]`, which ends at once; here the producer is slow and counts what it produces, to
 /// see that it stops
+/// A slow producer of 1..=100, one item every 30 ms, counted in `produced`. The wait is in the `io` of `parallel`, the place where
+/// a step may block without holding a worker of the scheduler.
+fn slow_items(produced: Arc<AtomicI64>) -> Trans<i64> {
+    let next = Arc::new(AtomicI64::new(0));
+    parallel(move || {
+        let i = next.fetch_add(1, Ordering::SeqCst) + 1;
+        if i > 100 {
+            return StreamData::Done;
+        }
+        std::thread::sleep(Duration::from_millis(30));
+        produced.fetch_add(1, Ordering::SeqCst);
+        StreamData::More(i)
+    })
+    .map(|s| match s {
+        StreamData::More(i) | StreamData::Last(i) => i,
+        StreamData::Done => unreachable!(),
+    })
+}
+
 #[test]
 fn test_finish_in_remote() {
     let produced = Arc::new(AtomicI64::new(0));
@@ -449,11 +468,7 @@ fn test_finish_in_remote() {
             [n1, out, p, s]
             let _go = go();
             let _t = track(s.clone());
-            let r = lift_cloud(|t| collect(5, t), run_at(n1.clone(), local(tdo! {
-                [p]
-                let i = for_((1..=100i64).collect());
-                lift_io({ let p = p.clone(); move || { std::thread::sleep(Duration::from_millis(30)); p.fetch_add(1, Ordering::SeqCst); i } })
-            })));
+            let r = lift_cloud(|t| collect(5, t), run_at(n1.clone(), local(slow_items(p.clone()))));
             let back = run_at(n1.clone(), local_io(|| "BACK".to_string()));
             push(&out, (r.len(), back))
         }
@@ -483,11 +498,7 @@ fn the_kill_goes_through_a_chain_of_calls() {
             [n1, n2, out, p, s]
             let _go = go();
             let _t = track(s.clone());
-            let r = lift_cloud(|t| collect(5, t), run_at(n1.clone(), run_at(n2.clone(), local(tdo! {
-                [p]
-                let i = for_((1..=100i64).collect());
-                lift_io({ let p = p.clone(); move || { std::thread::sleep(Duration::from_millis(30)); p.fetch_add(1, Ordering::SeqCst); i } })
-            }))));
+            let r = lift_cloud(|t| collect(5, t), run_at(n1.clone(), run_at(n2.clone(), local(slow_items(p.clone())))));
             push(&out, r.len())
         }
     });

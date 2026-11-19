@@ -5,7 +5,7 @@ edition = "2021"
 
 [features]
 default = ["tokio-sched"]
-tokio-sched = ["dep:tokio"]
+tokio-sched = ["dep:tokio", "dep:libc"]
 # encrypted connections between nodes, and https / wss for the browsers (`Transient.TLS` of the Haskell version)
 tls = ["dep:rustls", "dep:rustls-pki-types"]
 
@@ -19,7 +19,8 @@ web-time = "1"
 # the signals of the process: there are none in the browser
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 signal-hook = "0.3"
-tokio = { version = "1", features = ["rt-multi-thread", "time"], optional = true }
+tokio = { version = "1", features = ["rt-multi-thread", "time", "net"], optional = true }
+libc = { version = "0.2", optional = true }
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"], optional = true }
 rustls-pki-types = { version = "1", features = ["std"], optional = true }
 

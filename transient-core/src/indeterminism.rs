@@ -149,6 +149,6 @@ pub fn timeout<A: Send + 'static>(time: Duration, proc: Trans<A>) -> Trans<A> {
 pub fn burst<A: Clone + Send + Sync + 'static>(timeout: Duration, comp: Trans<A>) -> Trans<StreamData<A>> {
     tdo! {
         let r = one_thread(comp);
-        both(pure(StreamData::More(r)), tdo! { async_(move || thread::sleep(timeout)); pure(StreamData::Done) })
+        both(pure(StreamData::More(r)), tdo! { sleep(timeout); pure(StreamData::Done) })
     }
 }
