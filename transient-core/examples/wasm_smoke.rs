@@ -23,12 +23,12 @@ pub fn run() {
     let parallel = tdo! {
         let x = choose(vec![1, 2, 3]);
         sleep(Duration::from_millis(100));
-        lift_io(move || log(&format!("parallel {x}")))
+        lift(move || log(&format!("parallel {x}")))
     };
     let one_at_a_time = tdo! {
         let x = threads(1, choose(vec![1, 2, 3]));
         sleep(Duration::from_millis(100));
-        lift_io(move || log(&format!("one at a time {x}")))
+        lift(move || log(&format!("one at a time {x}")))
     };
     start(parallel | one_at_a_time);
 }

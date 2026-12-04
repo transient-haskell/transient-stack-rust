@@ -272,18 +272,18 @@ fn core_options(root: Arc<TNode>, console: Arc<Console>) -> Trans<()> {
     let options = tdo! {
         [console]
         option("options", "show the active options");
-        lift_io({ let console = console.clone(); move || console.show() });
+        lift({ let console = console.clone(); move || console.show() });
         empty()
     };
     let ps = tdo! {
         [root]
         option("ps", "show threads");
-        lift_io({ let root = root.clone(); move || print!("{}", root.show_tree()) });
+        lift({ let root = root.clone(); move || print!("{}", root.show_tree()) });
         empty()
     };
     let save = tdo! {
         option("save", "commit the current execution state to permanent storage now");
-        lift_io(|| {
+        lift(|| {
             sync_cache();
             println!("\nSaved!!");
         });
@@ -291,7 +291,7 @@ fn core_options(root: Arc<TNode>, console: Arc<Console>) -> Trans<()> {
     };
     let save_on_exit = tdo! {
         option("saveonexit", "commit the current execution state to permanent storage on exit");
-        lift_io(save_on_exit);
+        lift(save_on_exit);
         empty()
     };
     // `savepol [<max objects> [<seconds>]]`: the policy of the cache (the defaults are those of the original: 1000 and 10)
@@ -299,7 +299,7 @@ fn core_options(root: Arc<TNode>, console: Arc<Console>) -> Trans<()> {
         option("savepol", "configure saving execution state");
         let max = input_default(1000usize, |_| true, "max number of cached objects?");
         let secs = input_default(10u64, |_| true, "seconds between check for objects to be saved?");
-        lift_io(move || save_policy(Duration::from_secs(secs), max));
+        lift(move || save_policy(Duration::from_secs(secs), max));
         empty()
     };
     end | options | ps | save | save_on_exit | savepol

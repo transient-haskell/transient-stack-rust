@@ -9,7 +9,7 @@ fn main() {
             option("sum", "adds two numbers");
             let a = input::<i32>("first? ");
             let b = input::<i32>("second? ");
-            lift_io(move || println!("{a} + {b} = {}", a + b))
+            lift(move || println!("{a} + {b} = {}", a + b))
         }
         | tdo! {
             option1("quit", "ends the program");

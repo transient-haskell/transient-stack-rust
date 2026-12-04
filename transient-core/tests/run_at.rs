@@ -19,9 +19,9 @@ fn self_run_at_returns_the_remote_result() {
     let (o, n) = (out.clone(), node.clone());
     let prog = cdo! {
         [o, n]
-        let a = local_io(|| 1i64);
-        let r = run_at(n, local_io(|| 10i64));
-        on_all(lift_io({ let o = o.clone(); move || o.lock().unwrap().push(a + r) }))
+        let a = local(lift(|| 1i64));
+        let r = run_at(n, local(lift(|| 10i64)));
+        on_all(lift({ let o = o.clone(); move || o.lock().unwrap().push(a + r) }))
     };
     let mut ctx = Ctx::new();
     init_node_at(node).run(&mut ctx);

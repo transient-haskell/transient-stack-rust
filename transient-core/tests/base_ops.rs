@@ -17,7 +17,7 @@ type Log = Arc<Mutex<Vec<String>>>;
 
 fn say(log: &Log, s: impl Into<String>) -> Trans<()> {
     let (log, s) = (log.clone(), s.into());
-    lift_io(move || log.lock().unwrap().push(s.clone()))
+    lift(move || log.lock().unwrap().push(s.clone()))
 }
 
 fn lines(log: &Log) -> Vec<String> {
@@ -112,7 +112,7 @@ fn s5_the_mutable_index_is_shared_with_the_branches_and_the_pure_one_is_not() {
         set_index_rdata(1i32, "compartido".to_string());
         set_index_data(1i32, "puro".to_string());
         fork(tdo! { set_index_rdata(2i32, "desde la rama".to_string()); set_index_data(1i32, "cambiado".to_string()) });
-        lift_io(|| sleep(ms(40)));
+        lift(|| sleep(ms(40)));
         let r = get_index_rdata::<i32, String>(2);
         let p = get_index_data::<i32, String>(1);
         say(&log, format!("{r:?} {p:?}"))
@@ -192,7 +192,7 @@ fn o4_at_end_again_runs_ma_again_for_each_event_of_mb() {
     let ev = EVar::<()>::new();
     let ma = {
         let (log, n) = (log.clone(), n.clone());
-        lift_io(move || {
+        lift(move || {
             let k = n.fetch_add(1, Ordering::SeqCst) + 1;
             log.lock().unwrap().push(format!("ma ejecutado {k}"));
             k
@@ -204,8 +204,8 @@ fn o4_at_end_again_runs_ma_again_for_each_event_of_mb() {
         empty::<()>()
     };
     let writer = tdo! { [ev]
-        lift_io(|| sleep(ms(20)));
-        lift_io({ let ev = ev.clone(); move || { ev.write(()); ev.write(()); ev.clean() } });
+        lift(|| sleep(ms(20)));
+        lift({ let ev = ev.clone(); move || { ev.write(()); ev.write(()); ev.clean() } });
         empty()
     };
     assert_eq!(keep_all(first | writer).len(), 0);
@@ -219,7 +219,7 @@ fn peak_of(limit_and_add: impl Fn() -> Trans<i32>) -> i32 {
     let (c2, p2) = (cur.clone(), peak.clone());
     let t = tdo! { [c2, p2]
         let _x = limit_and_add();
-        lift_io(move || {
+        lift(move || {
             let now = c2.fetch_add(1, Ordering::SeqCst) + 1;
             p2.fetch_max(now, Ordering::SeqCst);
             sleep(ms(60));
@@ -268,7 +268,7 @@ fn t4_on_wait_threads_runs_when_all_the_threads_are_stopped() {
     let t = tdo! { [log]
         on_wait_threads(move |_| say(&l, "WAITTHREADS"));
         let x = choose(vec![1u64, 2, 3]);
-        lift_io(move || sleep(ms(x * 40)));
+        lift(move || sleep(ms(x * 40)));
         say(&log, format!("work {x}"))
     };
     keep_all(t);
@@ -283,7 +283,7 @@ fn t3_on_wait_threads_does_not_wait_for_the_listeners() {
     let t = tdo! { [log, ev]
         on_wait_threads(move |_| tdo! { say(&l, "WAITTHREADS"); exit(()) });
         let x = choose(vec![1u64, 2]);
-        lift_io(move || sleep(ms(x * 30)));
+        lift(move || sleep(ms(x * 30)));
         say(&log, format!("work {x}"));
         let _r = read_evar(&ev);
         pure(())
@@ -302,7 +302,7 @@ fn oc_open_close_closes_when_the_threads_are_done() {
     let t = tdo! { [log]
         let r = open_close(tdo! { say(&log, "  open"); pure(7) }, move |v| say(&l, format!("  close {v}")));
         let x = choose(vec![1u64, 2]);
-        lift_io(move || sleep(ms(x * 30)));
+        lift(move || sleep(ms(x * 30)));
         say(&log, format!("usa {:?}", (r, x)))
     };
     assert_eq!(keep_all(t).len(), 2);

@@ -190,7 +190,9 @@ fn handle(compact: bool, prev: &PrevClos, ctx: &mut Ctx) {
     // a term of an applicative (the statement that set `is_applicativ`) is compacted to its value relative to the
     // closure previous to the term: its internal closures are not part of the path
     let new = if now.is_applicativ && !prev.is_applicativ || compact {
-        prev.clone()
+        // the session that the statement started (`initSession`) is kept: what follows it, as the next endpoint, belongs to
+        // the session that the browser got in the cookie
+        PrevClos { new_session: prev.new_session.clone().or_else(|| now.new_session.clone()), ..prev.clone() }
     } else {
         PrevClos {
             prev: now.prev.clone(),

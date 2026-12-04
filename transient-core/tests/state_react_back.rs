@@ -15,7 +15,7 @@ type Log = Arc<Mutex<Vec<&'static str>>>;
 
 fn push(log: &Log, s: &'static str) -> Trans<()> {
     let log = log.clone();
-    lift_io(move || log.lock().unwrap().push(s))
+    lift(move || log.lock().unwrap().push(s))
 }
 
 // ---- data state
@@ -27,11 +27,11 @@ fn data_is_copied_to_the_branches_and_rstate_is_shared() {
         new_rstate(0i32);
         // the thread of the fork changes both: the data is its own, the cell is everybody's
         fork(tdo! { set_data(7i64); set_rstate(5i32) });
-        lift_io(|| sleep(ms(40)));
+        lift(|| sleep(ms(40)));
         let celda = get_rstate::<i32>();
         let dato = get_data::<i64>();
         let previo = get_data::<i32>();
-        lift_io(move || (celda, dato.is_none(), previo.as_deref().copied()))
+        lift(move || (celda, dato.is_none(), previo.as_deref().copied()))
     };
     assert_eq!(keep_all(t), [(5, true, Some(1))]);
 }
@@ -53,7 +53,7 @@ fn react_continues_in_the_thread_that_calls_the_callback() {
     let (s, sn) = (slot.clone(), seen.clone());
     let t = tdo! { [sn]
         let i = react(move |cb| *s.lock().unwrap() = Some(cb), || ());
-        lift_io(move || sn.lock().unwrap().push((i, thread::current().id())));
+        lift(move || sn.lock().unwrap().push((i, thread::current().id())));
         if i == 3 { exit(i) } else { pure(()) }
     };
 
@@ -99,6 +99,30 @@ fn react_nokeep_does_not_hold_the_tree() {
     assert_eq!(keep_all(t), Vec::<i32>::new());
 }
 
+/// `await_future`: the computation goes on with the output of a future, and `keep_all` waits for it and then ends
+#[cfg(feature = "tokio-sched")]
+#[test]
+fn await_future_goes_on_with_the_output_of_a_future() {
+    let t0 = std::time::Instant::now();
+    let t = tdo! {
+        let a = await_future(|| async { tokio::time::sleep(ms(100)).await; 7i64 });
+        let b = await_future(|| async { tokio::time::sleep(ms(100)).await; 5i64 });
+        pure(a * 10 + b)
+    };
+    assert_eq!(keep_all(t), [75]);
+    assert!(t0.elapsed() >= ms(200), "one after the other");
+}
+
+/// Awaits that run at the same time do not wait for each other and do not hold a thread each
+#[cfg(feature = "tokio-sched")]
+#[test]
+fn awaits_at_the_same_time_take_as_long_as_the_slowest() {
+    let t0 = std::time::Instant::now();
+    let slow = |n: i64| await_future(move || async move { tokio::time::sleep(ms(300)).await; n });
+    assert_eq!(keep_all(slow(1) + slow(2) + slow(3)), [6]);
+    assert!(t0.elapsed() < ms(600), "{:?}", t0.elapsed());
+}
+
 // ---- undo and retry
 
 #[test]
@@ -119,7 +143,7 @@ fn retry_resumes_forward_from_the_point_of_registration() {
     let n = Arc::new(AtomicUsize::new(0));
     let t = tdo! { [log, n]
         on_undo(push(&log, "start"), tdo! { push(&log, "undo"); retry() });
-        let k = lift_io(move || n.fetch_add(1, Ordering::SeqCst) + 1);
+        let k = lift(move || n.fetch_add(1, Ordering::SeqCst) + 1);
         if k == 1 { undo::<()>() } else { push(&log, "done") }
     };
     keep_all(t);
@@ -194,7 +218,7 @@ fn on_back_with_a_typed_reason() {
     let seen = Arc::new(Mutex::new(Vec::new()));
     let s = seen.clone();
     let t = tdo! {
-        on_back1(move |Boom(n)| { let s = s.clone(); lift_io(move || s.lock().unwrap().push(n)) });
+        on_back1(move |Boom(n)| { let s = s.clone(); lift(move || s.lock().unwrap().push(n)) });
         back::<(), _>(Boom(42))
     };
     keep_all(t);
@@ -215,7 +239,7 @@ fn on_finish_runs_once_when_no_thread_is_left_under_it() {
             sleep(ms(10));
             match k.fetch_add(1, Ordering::SeqCst) { 0..=2 => StreamData::More(()), _ => StreamData::Done }
         }});
-        lift_io(|| sleep(ms(30)));
+        lift(|| sleep(ms(30)));
         push(&log, "work")
     };
     keep_all(t);
@@ -245,7 +269,7 @@ fn every_thread_that_calls_back_fires_the_handler() {
     let l = log.clone();
     let branch = |i: u32| tdo! { abduce(); back::<(), String>(format!("hilo{i}")) };
     let t = tdo! {
-        on_back1(move |s: String| { let l = l.clone(); lift_io(move || l.lock().unwrap().push(format!("handler {s}"))) });
+        on_back1(move |s: String| { let l = l.clone(); lift(move || l.lock().unwrap().push(format!("handler {s}"))) });
         branch(1) | branch(2) | branch(3)
     };
     keep_all(t);
@@ -260,11 +284,11 @@ fn the_same_thread_can_undo_and_retry_several_times() {
     let n = Arc::new(AtomicUsize::new(0));
     let (l1, l2) = (log.clone(), log.clone());
     let t = tdo! { [n, l1, l2]
-        on_undo(pure(()), tdo! { lift_io({ let l = l1.clone(); move || l.lock().unwrap().push("undo".into()) }); retry() });
-        let k = lift_io(move || n.fetch_add(1, Ordering::SeqCst) + 1);
-        lift_io({ let l = l2.clone(); move || l.lock().unwrap().push(format!("k={k}")) });
+        on_undo(pure(()), tdo! { lift({ let l = l1.clone(); move || l.lock().unwrap().push("undo".into()) }); retry() });
+        let k = lift(move || n.fetch_add(1, Ordering::SeqCst) + 1);
+        lift({ let l = l2.clone(); move || l.lock().unwrap().push(format!("k={k}")) });
         if k < 3 { undo::<()>() } else { pure(()) };
-        lift_io({ let l = l2.clone(); move || l.lock().unwrap().push("fin".into()) })
+        lift({ let l = l2.clone(); move || l.lock().unwrap().push("fin".into()) })
     };
     assert_eq!(keep_all(t).len(), 1);
     assert_eq!(*log.lock().unwrap(), ["k=1", "undo", "k=2", "undo", "k=3", "fin"]);
@@ -297,7 +321,7 @@ fn a_handler_gives_the_value_with_which_the_flow_resumes() {
     let l = log.clone();
     let t = tdo! {
         let r = on_back(pure("normal"), |()| tdo! { retry(); pure("del manejador") });
-        lift_io({ let l = l.clone(); move || l.lock().unwrap().push(r.to_string()) });
+        lift({ let l = l.clone(); move || l.lock().unwrap().push(r.to_string()) });
         if r == "normal" { undo::<()>() } else { pure(()) }
     };
     keep_all(t);

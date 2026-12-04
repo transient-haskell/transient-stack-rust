@@ -220,6 +220,8 @@ pub struct Closures {
     map: Mutex<HashMap<String, Entry>>,
     jobs: Mutex<HashMap<String, Job>>,
     dirty: Mutex<Dirty>,
+    /// held by a visit of an endpoint until its closure has a reader (see `endpoint`)
+    subscribing: Mutex<()>,
     last_sync: Mutex<Instant>,
     /// how many closures have been serialised and written (to measure the policy)
     serialised: std::sync::atomic::AtomicUsize,
@@ -233,6 +235,7 @@ impl Default for Closures {
             map: Mutex::default(),
             jobs: Mutex::default(),
             dirty: Mutex::default(),
+            subscribing: Mutex::default(),
             last_sync: Mutex::new(Instant::now()),
             serialised: Default::default(),
             dir: None,
@@ -259,7 +262,7 @@ impl Closures {
             .filter_map(|text| serde_json::from_str::<Job>(&text).ok())
             .map(|j| (j.closure.clone(), j))
             .collect();
-        Closures { map: Mutex::default(), jobs: Mutex::new(jobs), dirty: Mutex::default(), last_sync: Mutex::new(Instant::now()), serialised: Default::default(), dir: Some(dir.to_path_buf()), policy: Mutex::new(policy) }
+        Closures { map: Mutex::default(), jobs: Mutex::new(jobs), dirty: Mutex::default(), subscribing: Mutex::default(), last_sync: Mutex::new(Instant::now()), serialised: Default::default(), dir: Some(dir.to_path_buf()), policy: Mutex::new(policy) }
     }
 
     /// Starts the thread that writes the dirty entries at the period of the policy; it ends when the table is dropped.
@@ -382,18 +385,21 @@ impl Closures {
         self.map.lock().unwrap().get(key).map(|e| e.lc.clone())
     }
 
-    /// The closure, from memory or else from its file (`readDBRef`)
+    /// The closure, from memory or else from its file (`readDBRef`). The table is not locked while the file is read: a slow disk (the
+    /// flusher writing thousands of files) must not stop the threads that only need what is in memory.
     pub fn read(&self, key: &str) -> Option<LocalClosure> {
-        let mut map = self.map.lock().unwrap();
-        if let Some(e) = map.get_mut(key) {
+        if let Some(e) = self.map.lock().unwrap().get_mut(key) {
             e.last_access = Instant::now();
             return Some(e.lc.clone());
         }
         let text = std::fs::read_to_string(self.dir.as_ref()?.join(key)).ok()?;
         let s: Stored = serde_json::from_str(&text).ok()?;
         let lc = LocalClosure { session: s.session, clos: s.clos, prev: s.prev, local_log: LogB::from(s.log), collected: s.collected.map(|c| c.into_iter().map(LogB::from).collect()), source: s.source, evar: None, live: false, caller: s.caller, visits: 1, cont: None };
-        map.insert(key.to_string(), Entry { lc: lc.clone(), last_access: Instant::now() });
-        Some(lc)
+        // someone may have written it while the file was read: that one is newer than the file
+        let mut map = self.map.lock().unwrap();
+        let e = map.entry(key.to_string()).or_insert(Entry { lc, last_access: Instant::now() });
+        e.last_access = Instant::now();
+        Some(e.lc.clone())
     }
 
     pub fn write(&self, key: String, lc: LocalClosure) {
@@ -403,8 +409,34 @@ impl Closures {
         self.map.lock().unwrap().insert(key, Entry { lc, last_access: Instant::now() });
     }
 
-    fn update(&self, key: &str, f: impl FnOnce(&mut LocalClosure)) {
-        f(&mut self.map.lock().unwrap().get_mut(key).unwrap().lc)
+    /// Reads a closure and writes it again in one step: the visits of the same point of a program can be concurrent (the
+    /// calls of a loop, the answers that arrive while it goes on)
+    fn visit<T>(&self, key: &str, f: impl FnOnce(Option<&LocalClosure>) -> (LocalClosure, T)) -> T {
+        self.read(key); // it is loaded from its file if it is not in memory
+        let mut map = self.map.lock().unwrap();
+        let (lc, r) = f(map.get(key).map(|e| &e.lc));
+        if self.dir.is_some() {
+            self.dirty.lock().unwrap().closures.insert(key.to_string());
+        }
+        map.insert(key.to_string(), Entry { lc, last_access: Instant::now() });
+        r
+    }
+
+    fn update<T>(&self, key: &str, f: impl FnOnce(&mut LocalClosure) -> T) -> Option<T> {
+        self.map.lock().unwrap().get_mut(key).map(|e| f(&mut e.lc))
+    }
+
+    /// Leaves a closure without subscription: nothing else is expected there. A later message for it replays the log from
+    /// an ancestor that is alive
+    pub(crate) fn release(&self, key: &str) {
+        let ev = self.update(key, |lc| {
+            lc.live = false;
+            lc.evar.take()
+        });
+        // outside the lock: the node that waited can become quiet and run hooks
+        if let Some(ev) = ev.flatten() {
+            ev.clean();
+        }
     }
 
     /// The keys of the closures in memory, sorted (to debug and to compare with Haskell)
@@ -512,12 +544,16 @@ fn take_message(adopt_session: bool, ev: EVar<Message>, key: String, m: Message)
     let prelude = Trans::new(move |ctx| {
         if m.last {
             // each visit of a run expects its own final message: the subscription is removed when the last one arrives
-            let table = closures(ctx);
-            let visits = table.read(&key).map(|lc| lc.visits).unwrap_or(1);            if visits > 1 {
-                table.update(&key, |lc| lc.visits -= 1);
-            } else {
+            let last_visit = closures(ctx).update(&key, |lc| {
+                if lc.visits > 1 {
+                    lc.visits -= 1;
+                    return false;
+                }
+                lc.evar = None;
+                true
+            });
+            if last_visit.unwrap_or(true) {
                 ev.clean();
-                table.update(&key, |lc| lc.evar = None);
             }
             // the finish of the called node (`notify_calling_node`) carries no log: there is nothing to continue with
             if m.logs.is_empty() {
@@ -559,6 +595,12 @@ fn take_message(adopt_session: bool, ev: EVar<Message>, key: String, m: Message)
 /// computation ends here (`empty`); in a replay it injects the next fragment of the log. To go on in normal
 /// execution, use `endpoint_here`.
 pub fn endpoint(name: Option<String>) -> Trans<()> {
+    endpoint_with(name, pure(()))
+}
+
+/// `endpoint`, running `on_subscribe` if this visit is the one that subscribes to the point: of the concurrent visits of
+/// the same point only one does
+pub(crate) fn endpoint_with(name: Option<String>, on_subscribe: Trans<()>) -> Trans<()> {
     Trans::new(move |ctx| {
         let log = ctx.log.clone();
         let clos_name = name.clone().unwrap_or_else(|| log.hash.to_string());
@@ -567,45 +609,20 @@ pub fn endpoint(name: Option<String>) -> Trans<()> {
         let key = k_local_clos(&session, &clos_name);
         ctx.log = Log { part_log: LogB::default(), ..log.clone() };
 
+        // the first teleport of a `run_at` in the called side: remember who called, to respond after a restart
+        let caller = ctx.get::<Connection>().and_then(|c| {
+            let is_self = matches!(*c.kind.lock().unwrap(), Some(ConnKind::Self_) | None);
+            if log.recover && !c.calling && !is_self { c.remote_node.lock().unwrap().clone() } else { None }
+        });
+        let node = ctx.node.clone();
+        // a concurrent visit of this point that finds it active goes on to send its call: the reader has to be there by
+        // then, or the answer is lost. So the visits pass one at a time until the subscription is done
         let table = closures(ctx);
-        let existing = table.read(&key);
+        let subscribing = table.subscribing.lock().unwrap_or_else(|e| e.into_inner());
         // an active endpoint that a run (not a replay) visits again keeps its single subscription: another one would run
         // its continuation twice for each message. The visits are counted in `visits`
-        let mut reused = false;
-        let closure = match existing {
-            Some(lc) => {
-                let closure = if log.part_log.is_null() {
-                    lc.clone()
-                } else {
-                    // in a `collectc` every visit adds its path to those of the closure
-                    let (local_log, collected) = if log.recover {
-                        (lc.local_log.clone(), lc.collected.clone())
-                    } else if prev.is_collect {
-                        (log.part_log.clone(), Some(std::iter::once(lc.local_log.clone()).chain(lc.collected.clone().into_iter().flatten()).collect()))
-                    } else {
-                        (log.part_log.clone(), None)
-                    };
-                    if lc.evar.is_some() && !log.recover {
-                        // the endpoint is active: it keeps its subscription, but the response to send is the one of this visit
-                        reused = true;
-                        LocalClosure { local_log, collected, visits: lc.visits + 1, ..lc.clone() }
-                    } else {
-                        LocalClosure { evar: Some(EVar::new()), live: true, local_log, collected, visits: 1, cont: Some(ctx.node.clone()), ..lc.clone() }
-                    }
-                };
-                ctx.set(PrevClos { prev: key.clone(), new_session: None, preserve_path: true, ..(*prev).clone() });
-                // a replay that returns to a point whose continuation is still alive does not replace it: the messages
-                // for the point must reach the continuation of the execution that created it
-                let stored = if log.recover && lc.live { LocalClosure { evar: lc.evar.clone(), live: lc.live, ..closure.clone() } } else { closure.clone() };
-                table.write(key.clone(), stored);
-                closure
-            }
-            None => {
-                // the first teleport of a `run_at` in the called side: remember who called, to respond after a restart
-                let caller = ctx.get::<Connection>().and_then(|c| {
-                    let is_self = matches!(*c.kind.lock().unwrap(), Some(ConnKind::Self_) | None);
-                    if log.recover && !c.calling && !is_self { c.remote_node.lock().unwrap().clone() } else { None }
-                });
+        let (closure, reused, subscribes) = table.visit(&key, |existing| {
+            let Some(lc) = existing else {
                 let closure = LocalClosure {
                     session: session.clone(),
                     clos: clos_name.clone(),
@@ -617,20 +634,60 @@ pub fn endpoint(name: Option<String>) -> Trans<()> {
                     live: true,
                     caller,
                     visits: 1,
-                    cont: Some(ctx.node.clone()),
+                    cont: Some(node.clone()),
                 };
-                ctx.set(PrevClos { prev: key.clone(), new_session: None, preserve_path: true, ..(*prev).clone() });
-                table.write(key.clone(), closure.clone());
-                closure
-            }
-        };
+                return (closure.clone(), (closure, false, true));
+            };
+            let subscribe = |lc: LocalClosure| LocalClosure { evar: Some(EVar::new()), live: true, visits: 1, cont: Some(node.clone()), ..lc };
+            let (mut reused, mut subscribes) = (false, false);
+            let mut subscribe = |lc| {
+                subscribes = true;
+                subscribe(lc)
+            };
+            let closure = if log.part_log.is_null() {
+                // two consecutive endpoints: it is reused
+                if lc.evar.is_some() { lc.clone() } else { subscribe(lc.clone()) }
+            } else {
+                // in a `collectc` every visit adds its path to those of the closure
+                let (local_log, collected) = if log.recover {
+                    (lc.local_log.clone(), lc.collected.clone())
+                } else if prev.is_collect {
+                    (log.part_log.clone(), Some(std::iter::once(lc.local_log.clone()).chain(lc.collected.clone().into_iter().flatten()).collect()))
+                } else {
+                    (log.part_log.clone(), None)
+                };
+                if lc.evar.is_some() && !log.recover {
+                    // the endpoint is active: it keeps its subscription, but the response to send is the one of this visit
+                    reused = true;
+                    LocalClosure { local_log, collected, visits: lc.visits + 1, ..lc.clone() }
+                } else {
+                    subscribe(LocalClosure { local_log, collected, ..lc.clone() })
+                }
+            };
+            // a replay that returns to a point whose continuation is still alive does not replace it: the messages
+            // for the point must reach the continuation of the execution that created it, and the order to kill what hangs
+            // from it, which can arrive after other calls to the same point, must not reach them
+            let stored = if log.recover && lc.live { LocalClosure { evar: lc.evar.clone(), live: lc.live, cont: lc.cont.clone(), ..closure.clone() } } else { closure.clone() };
+            (stored, (closure, reused, subscribes))
+        });
+        if subscribes {
+            on_subscribe.run(ctx);
+        }
+        ctx.set(PrevClos { prev: key.clone(), new_session: None, preserve_path: true, ..(*prev).clone() });
+        // in a `collectc` the stored closure keeps the paths of all the visits (to replay them all after a restart), but what this
+        // visit sends is its own path (when it has one: two consecutive endpoints reuse the closure as it is)
+        let own = if prev.is_collect && !log.recover && !log.part_log.is_null() { LocalClosure { local_log: log.part_log.clone(), collected: None, ..closure.clone() } } else { closure.clone() };
+        ctx.set(Visit(own));
 
         let inject_next = inject_next_segment(log.clone(), closure.clone());
-        if reused {
-            inject_next.run(ctx)
-        } else {
-            or(receive1(name.is_none(), closure.evar.clone().unwrap(), key.clone()), inject_next).run(ctx)
+        // subscribing gives no result: the continuation waits for the messages
+        let received = if reused { None } else { receive1(name.is_none(), closure.evar.clone().unwrap(), key.clone()).run(ctx) };
+        drop(subscribing);
+        // as `receive <|> inject_next`
+        if !reused && ctx.mode == Mode::Remote {
+            return received;
         }
+        received.or_else(|| inject_next.run(ctx))
     })
 }
 
@@ -741,6 +798,23 @@ pub fn get_closure_log_from(table: &Closures, prevclos: &str, remclos: &str) -> 
     let mut log = get_closure_log_from(table, &reg.prev, remclos);
     log.push(reg.fragment());
     log
+}
+
+/// The closure as the last endpoint of this computation left it. The stored one is shared by the concurrent visits of the
+/// same point, and has the log of the latest of them: what a computation sends is its own.
+#[derive(Clone)]
+pub(crate) struct Visit(pub LocalClosure);
+
+/// `get_closure_log_from` the closure `prevclos` of this computation
+pub(crate) fn log_to_send(ctx: &Ctx, table: &Closures, prevclos: &str, remclos: &str) -> Vec<Fragment> {
+    match ctx.get::<Visit>() {
+        Some(v) if prevclos != CLOS0 && prevclos != remclos && k_local_clos(&v.0.session, &v.0.clos) == prevclos => {
+            let mut log = get_closure_log_from(table, &v.0.prev, remclos);
+            log.push(v.0.fragment());
+            log
+        }
+        _ => get_closure_log_from(table, prevclos, remclos),
+    }
 }
 
 /// The log needed to reach a closure from the nearest ancestor whose continuation is alive, and that ancestor

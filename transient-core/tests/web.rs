@@ -17,14 +17,17 @@ fn tmp(name: &str) -> std::path::PathBuf {
 
 /// The headers of a response whose first message is sent: they are closed by it
 const HEAD: &str = "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nTransfer-Encoding: chunked\r\n\r\n";
-/// The headers while nothing is sent: they are open, so that the cookies can still be added to them
+/// The headers while they are open, so that the cookies can still be added to them
 const HEAD_OPEN: &str = "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nTransfer-Encoding: chunked\r\n";
 
 /// A message as the node sends it: its length in hexadecimal, the message and the line break (the length depends on the
 /// number of digits of the port in the URL)
 fn chunked(message: &str) -> String {
-    format!("{:X}\r\n{message}\r\n", message.len())
+    format!("{:X}\r\n{message}\n\r\n", message.len() + 1)
 }
+
+/// The end of a response: its last chunk
+const END: &str = "0\r\n\r\n";
 
 #[test]
 fn multiuser_follows_the_responses_of_the_original() {
@@ -38,15 +41,15 @@ fn multiuser_follows_the_responses_of_the_original() {
     let alice = cookie_of(&r1);
     assert_eq!(alice.len(), 5);
     let m1 = format!("{{ \"msg\":\"play guessgame\", \"req\":{{\"reqbody\":null,\"reqheaders\":\"\",\"reqtype\":\"GET\",\"requrl\":\"http://127.0.0.1:{port}/guessgame/u\"}}}}");
-    assert_eq!(r1, format!("{HEAD_OPEN}Set-Cookie: state={alice}; Path=/\r\n\r\n{}", chunked(&m1)));
+    assert_eq!(r1, format!("{HEAD_OPEN}Set-Cookie: state={alice}; Path=/\r\n\r\n{}{END}", chunked(&m1)));
 
     // each response carries the message of the next input and how to call it
     let r2 = get(port, "guessgame/u", Some(&alice), 800);
     let m2 = format!("{{ \"msg\":\"alice: lock a number to guess it\", \"req\":{{\"reqbody\":null,\"reqheaders\":\"\",\"reqtype\":\"GET\",\"requrl\":\"http://127.0.0.1:{port}/enterlock/$int\"}}}}");
-    assert_eq!(r2, format!("{HEAD}{}", chunked(&m2)));
+    assert_eq!(r2, format!("{HEAD}{}{END}", chunked(&m2)));
     let r3 = get(port, "enterlock/7", Some(&alice), 800);
     let m3 = format!("{{ \"msg\":\"guess the number entered by: alice\", \"req\":{{\"reqbody\":null,\"reqheaders\":\"\",\"reqtype\":\"GET\",\"requrl\":\"http://127.0.0.1:{port}/enterguess/$intx\"}}}}");
-    assert_eq!(r3, format!("{HEAD}{}", chunked(&m3)));
+    assert_eq!(r3, format!("{HEAD}{}{END}", chunked(&m3)));
 
     // bob invokes the endpoint that alice created, from his own session
     let bob = cookie_of(&get(port, "enterw/bob", None, 800));
@@ -77,12 +80,12 @@ fn an_applicative_of_two_inputs_resolves_in_any_order() {
         let (a, b) = if *first == "t1" { ("t1/hello", "t2/world") } else { ("t2/world", "t1/hello") };
         let r1 = get(port, a, None, 600);
         let r2 = get(port, b, None, 600);
-        // the first call has nothing to answer until the other one comes: its headers stay open. The second one gets the
-        // cookie of the new session and the message of the next input.
-        assert_eq!(r1, HEAD_OPEN, "{first}: {r1:?}");
+        // the first call has nothing to answer: its response ends empty. The second one gets the cookie of the new session
+        // and the message of the next input.
+        assert_eq!(r1, format!("{HEAD}{END}"), "{first}: {r1:?}");
         let message = format!("{{ \"msg\":[\"RESULT\",\"helloworld\"], \"req\":{{\"reqbody\":null,\"reqheaders\":\"\",\"reqtype\":\"GET\",\"requrl\":\"http://127.0.0.1:{port}/final/u\"}}}}");
         assert!(r2.starts_with(&format!("{HEAD_OPEN}Set-Cookie: state=")) && r2.contains("; Path=/\r\n\r\n"), "{first}: {r2:?}");
-        assert!(r2.ends_with(&format!("; Path=/\r\n\r\n{}", chunked(&message))), "{first}: {r2:?}");
+        assert!(r2.ends_with(&format!("; Path=/\r\n\r\n{}{END}", chunked(&message))), "{first}: {r2:?}");
         assert_eq!(wait_line(&rx, "MINPUT RESOLVED"), "MINPUT RESOLVED helloworld");
         let _ = std::fs::remove_dir_all(dir);
     }
@@ -148,11 +151,11 @@ fn inputs_of_different_types_describe_their_urls_like_the_original() {
     wait_line(&rx, "READY");
     let chunk = |msg: &str, url: &str| {
         let body = format!("{{ \"msg\":\"{msg}\", \"req\":{{\"reqbody\":null,\"reqheaders\":\"\",\"reqtype\":\"GET\",\"requrl\":\"http://127.0.0.1:{port}/{url}\"}}}}");
-        format!("{HEAD}{:X}\r\n{body}\r\n", body.len())
+        format!("{HEAD}{}{END}", chunked(&body))
     };
 
     let c = cookie_of(&get(port, "start/u", None, 800));
-    assert_eq!(get(port, "start/u", Some(&c), 800), HEAD_OPEN);
+    assert_eq!(get(port, "start/u", Some(&c), 800), format!("{HEAD}{END}"));
     // the body of a POST is the value; the response describes the next input, a tuple of an Int and a String
     let r = request(port, "POST", "endp", Some(&c), "5", 800);
     assert_eq!(r, chunk("pair", "pair/$int/$string"));
@@ -196,7 +199,7 @@ fn raw_http_reads_the_responses() {
     let t = tdo! {
         [o]
         let v = raw_http::<i64>(node.clone(), "GET /x HTTP/1.1\r\nHost: h\r\n\r\n");
-        lift_io(move || o.lock().unwrap().push(v))
+        lift(move || o.lock().unwrap().push(v))
     };
     t.run(&mut Ctx::new());
     let t0 = Instant::now();
@@ -213,7 +216,7 @@ fn raw_http_reads_the_responses() {
     let t = tdo! {
         on_exception(move |x: SomeException| {
             let e = e.clone();
-            lift_io(move || e.lock().unwrap().push(x.to_string()))
+            lift(move || e.lock().unwrap().push(x.to_string()))
         });
         raw_http::<String>(create_node("127.0.0.1", port), "GET /y HTTP/1.1\r\n\r\n").map(|_| ())
     };
@@ -312,7 +315,7 @@ fn collectc_restart(name: &str, stops: &[bool], same_session: bool) {
     let port = free_port();
     let (node, rx) = spawn_demo("web_demo", &dir, port, "collect");
     wait_line(&rx, "READY");
-    // the first call gets no response (nothing is sent until the collection ends), so the session is chosen by the caller:
+    // the first call gets an empty response (nothing is sent until the collection ends), so the session is chosen by the caller:
     // the endpoint of session 0 is invoked from it (`S0`) and the session gets its own copy, where the second call arrives
     let session = same_session.then(|| "mysession".to_string());
     get(port, if same_session { "test/S0/a" } else { "test/a" }, session.as_deref(), 800);
@@ -428,5 +431,147 @@ fn the_options_of_the_command_line_work_in_any_order() {
     let mut collected: Vec<String> = serde_json::from_str(std::fs::read_to_string(dir.join("collected.txt")).unwrap_or_default().lines().next().unwrap_or("[]")).unwrap_or_default();
     collected.sort();
     assert_eq!(collected, ["a", "b"]);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// The status of one request until its response ends: how long it took, the number of last chunks and the messages
+fn response(port: u16, path: &str, cookie: &mut Option<String>) -> (Duration, usize, Vec<String>) {
+    let t0 = Instant::now();
+    // it reads a bit more after the last chunk, to see that nothing else comes
+    let r = request_until(port, "GET", path, cookie.as_deref(), "", 6000, Some((END, 150)));
+    if r.contains("state=") {
+        *cookie = Some(cookie_of(&r));
+    }
+    let messages = r
+        .split('\n')
+        .filter_map(|l| serde_json::from_str::<serde_json::Value>(l.trim_end()).ok())
+        .filter_map(|v| v.get("msg").unwrap_or(&v).as_str().map(str::to_string))
+        .collect();
+    (t0.elapsed(), r.matches("\r\n0\r\n\r\n").count(), messages)
+}
+
+/// MinputCombos.hs: monadic, alternative, applicative, nested and stream combinations of `minput`. Every response ends by
+/// itself, once, with the messages of its step
+#[test]
+fn every_combination_of_inputs_ends_its_responses() {
+    let dir = tmp("combos");
+    let port = free_port();
+    let (_node, rx) = spawn_demo("web_demo", &dir, port, "combos");
+    wait_line(&rx, "READY");
+    wait_for_the_program(port);
+    let cases: &[(&str, &[(&str, &[&str])])] = &[
+        ("seq", &[("a1/u", &["a2"]), ("a2/u", &["a-end"]), ("a-end/u", &[])]),
+        ("alt1", &[("b1/u", &["b-after"]), ("b-after/u", &[])]),
+        ("alt2", &[("b2/u", &["b-after"]), ("b-after/u", &[])]),
+        ("chainC", &[("c1/u", &["c2"]), ("c2/u", &["c done"])]),
+        ("chainD", &[("d1/u", &["d2"]), ("d2/u", &["d done"])]),
+        ("outbr", &[("e1/u", &["e hello", "e2"]), ("e2/u", &["e done"])]),
+        ("late", &[("f1/u", &["f late", "f2"]), ("f2/u", &["f done"])]),
+        ("appl", &[("g1/u", &["g-p", "g-q"]), ("g-p/one", &[]), ("g-q/two", &["g done one two"])]),
+        ("applR", &[("g1/u", &["g-p", "g-q"]), ("g-q/two", &[]), ("g-p/one", &["g done one two"])]),
+        ("nest1", &[("h1/u", &["h-after"]), ("h-after/u", &[])]),
+        ("nest3", &[("h3/u", &["h-after"]), ("h-after/u", &[])]),
+        ("stream", &[("s1/u", &["s late", "s2"]), ("s2/u", &["s done"])]),
+        // the same session goes back to an earlier endpoint
+        ("again", &[("a1/u", &["a2"]), ("b1/u", &["b-after"]), ("a1/u", &["a2"])]),
+    ];
+    let mut failures = Vec::new();
+    for (name, steps) in cases {
+        let mut cookie = None;
+        let start = ("start/S0/u", None);
+        for (path, expected) in std::iter::once(start).chain(steps.iter().map(|(p, e)| (*p, Some(*e)))) {
+            let (time, ends, mut messages) = response(port, path, &mut cookie);
+            messages.sort();
+            let expected = expected.map(|e| {
+                let mut e: Vec<String> = e.iter().map(|s| s.to_string()).collect();
+                e.sort();
+                e
+            });
+            if time > Duration::from_secs(5) || ends != 1 || expected.as_ref().is_some_and(|e| *e != messages) {
+                failures.push(format!("{name} {path}: {time:?}, {ends} last chunks, {messages:?}, expected {expected:?}"));
+            }
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// Waits until the program of the node has registered its first endpoint: the node listens a bit before that, and a request
+/// that comes in between gets an empty response
+fn wait_for_the_program(port: u16) {
+    let t0 = Instant::now();
+    while !get(port, "start/S0/u", None, 300).contains("\"msg\"") {
+        assert!(t0.elapsed() < Duration::from_secs(10), "the program of the node does not answer");
+    }
+}
+
+/// The path of the first published endpoint `enterIt` in a response of `enterAuctions`
+fn enter_it(response: &str) -> String {
+    let i = response.find("enterIt/S").expect("a published endpoint in the response");
+    response[i..].chars().take_while(|c| !c.is_whitespace() && *c != '"').collect()
+}
+
+/// A user of the auction: a new session that enters it
+fn auction_user(port: u16) -> String {
+    let cookie = cookie_of(&get(port, "start/S0/u", None, 400));
+    let listed = get(port, "enterAuctions/u", Some(&cookie), 400);
+    get(port, &enter_it(&listed), Some(&cookie), 400);
+    cookie
+}
+
+/// AuctionDemo.hs: several users in an auction (`publish`, `mstream`, `collectc` with a time limit). The bids of all of them reach
+/// the stream of each one, a bid under the minimum is refused, and when the time is over the winner is announced
+#[test]
+fn an_auction_streams_the_bids_and_announces_the_winner() {
+    let dir = tmp("auction");
+    let port = free_port();
+    let (_node, rx) = spawn_demo("web_demo", &dir, port, "auction");
+    wait_line(&rx, "READY");
+    wait_for_the_program(port);
+    let creator = cookie_of(&get(port, "start/S0/u", None, 400));
+    assert!(get(port, "create/phone/10/5", Some(&creator), 600).contains("auction created"));
+    let (alice, bob) = (auction_user(port), auction_user(port));
+    // each user reads its stream until the end of the auction
+    let streams: Vec<_> = [("alice", alice.clone()), ("bob", bob.clone())]
+        .into_iter()
+        .map(|(name, cookie)| std::thread::spawn(move || get(port, &format!("bidder/{name}"), Some(&cookie), 7000)))
+        .collect();
+    std::thread::sleep(Duration::from_millis(500));
+    get(port, "enterBid/20", Some(&alice), 400);
+    assert!(get(port, "enterBid/5", Some(&bob), 400).contains("bid too low: the minimum is 10"));
+    get(port, "enterBid/30", Some(&bob), 400);
+    for stream in streams {
+        let text = stream.join().unwrap();
+        assert!(text.contains("\"alice bids 20\"") && text.contains("\"bob bids 30\""), "{text:?}");
+        assert!(!text.contains("bids 5"), "{text:?}");
+    }
+    assert_eq!(wait_line(&rx, "auction closed."), "auction closed. Winner: bob, product: phone, price: 30");
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// The node is killed in the middle of an auction and started again: the collection goes on from the bids that were made, the
+/// time is counted from the start of the auction (not from the restart) and a bid made afterwards counts
+#[test]
+fn an_auction_survives_a_restart() {
+    let dir = tmp("auction-restart");
+    let port = free_port();
+    let (mut node, rx) = spawn_demo("web_demo", &dir, port, "auction");
+    wait_line(&rx, "READY");
+    wait_for_the_program(port);
+    let creator = cookie_of(&get(port, "start/S0/u", None, 400));
+    get(port, "create/phone/10/9", Some(&creator), 600);
+    let (alice, bob) = (auction_user(port), auction_user(port));
+    get(port, "bidder/alice", Some(&alice), 300);
+    get(port, "bidder/bob", Some(&bob), 300);
+    get(port, "enterBid/20", Some(&alice), 400);
+    // the write of the closures is every 100 ms in the tests
+    std::thread::sleep(Duration::from_millis(400));
+    node.0.kill().unwrap();
+    node.0.wait().unwrap();
+    let (_node, rx) = spawn_demo_args("web_demo", &dir, port, "auction", "/jobs/exec");
+    wait_line(&rx, "READY");
+    std::thread::sleep(Duration::from_millis(1000));
+    get(port, "enterBid/30", Some(&bob), 600);
+    assert_eq!(wait_line(&rx, "auction closed."), "auction closed. Winner: bob, product: phone, price: 30");
     let _ = std::fs::remove_dir_all(dir);
 }

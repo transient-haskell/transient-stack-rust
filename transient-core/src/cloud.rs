@@ -38,11 +38,6 @@ pub fn local<A: Loggable + Send + Sync + 'static>(t: Trans<A>) -> Cloud<A> {
     Cloud(logged(t))
 }
 
-/// Like `local`, for an IO action (`localIO`)
-pub fn local_io<A: Loggable + Send + Sync + 'static>(f: impl Fn() -> A + Send + Sync + 'static) -> Cloud<A> {
-    local(lift_io(f))
-}
-
 /// Lifts a `Trans` function that takes a `Trans` (`collect`, `threads`...) to `Cloud` (`liftCloud`). Only the calling node goes on:
 /// in the called node the lifted computation ends with the response of its endpoint (nothing has been collected there) and must
 /// not go on with the code that follows
@@ -131,6 +126,16 @@ where
     C: Send + 'static,
 {
     Cloud(lift2(f, a.0, b.0))
+}
+
+/// Another name for `clift2`: composes two `Cloud` computations with a function of their two values
+pub fn ccompose<A, B, C>(f: impl Fn(A, B) -> C + Send + Sync + 'static, a: Cloud<A>, b: Cloud<B>) -> Cloud<C>
+where
+    A: Clone + Send + Sync + 'static,
+    B: Clone + Send + Sync + 'static,
+    C: Send + 'static,
+{
+    clift2(f, a, b)
 }
 
 /// `(,) <$> a <*> b`

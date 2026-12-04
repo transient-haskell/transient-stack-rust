@@ -20,9 +20,9 @@ fn program(b: Node, out: Arc<Mutex<Vec<i64>>>) -> Cloud<()> {
         [b, out]
         let me = on_all(get_my_node());
         let _go = local(get_mailbox_key::<String, String>(format!("go-{}", me.port)));
-        let a = local_io(|| 1i64);
-        let r = run_at(b, local_io(|| 10i64));
-        on_all(lift_io({ let out = out.clone(); move || out.lock().unwrap().push(a + r) }))
+        let a = local(lift(|| 1i64));
+        let r = run_at(b, local(lift(|| 10i64)));
+        on_all(lift({ let out = out.clone(); move || out.lock().unwrap().push(a + r) }))
     }
 }
 

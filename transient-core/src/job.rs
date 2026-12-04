@@ -1,5 +1,5 @@
 //! Jobs (`Transient.Move.Job`): durable checkpoints. A `job` stores the closure where it is; if the process dies, a
-//! restarted node that runs `run_jobs` (and is told `jobs exec` in the console) resumes it by replaying the log of the
+//! restarted node (told `jobs exec` in the console; `init_node` has already set up the jobs) resumes it by replaying the log of the
 //! closures up to there.
 //!
 //! A job is closed (its record removed) by the next `job`, or when a call to another node is sent without error
@@ -71,7 +71,7 @@ fn job_with(scoped: bool, name: Option<String>) -> Cloud<()> {
         // a failure is recorded in the job; a connection error also says which node it is waiting for
         on_exception(move |e: SomeException| {
             let (job, table) = (job.clone(), table.clone());
-            lift_io(move || {
+            lift(move || {
                 let updated = match e.cast::<ConnectionError>() {
                     Some(c) => Job { node: c.node, error: Some(format!("{e}")), ..job.clone() },
                     None => Job { error: Some(format!("{e}")), ..job.clone() },
@@ -84,8 +84,12 @@ fn job_with(scoped: bool, name: Option<String>) -> Cloud<()> {
 }
 
 fn job_remove(ctx: &mut Ctx, job: &Job) {
-    closures(ctx).remove_job(&job.closure);
+    let table = closures(ctx);
+    table.remove_job(&job.closure);
     ctx.del::<Job>();
+    // the endpoint of the job keeps a listener that is not needed any more: while it is there the thread of the job is
+    // never inactive, so the finish of the call that started it (see `notify_calling_node`) would not fire
+    table.release(&job.closure);
 }
 
 /// A job is finished when a later job is executed. When the later job is in another node, the job is finished when the
@@ -99,7 +103,9 @@ pub(crate) fn finish_job(ctx: &mut Ctx) {
 
 /// Resumes the pending jobs of this node on startup, when the console gets `jobs exec` (`runJobs`): each job replays
 /// the log of its closure, so the computation continues from where it was interrupted.
-pub fn run_jobs() -> Cloud<()> {
+///
+/// Only `init_node` and `init_node_def` call it, first thing, in every node: it is not public, so there is exactly one per node.
+pub(crate) fn run_jobs() -> Cloud<()> {
     fork_cloud(cdo! {
         let _jobs = local(option("jobs", "manage jobs"));
         let _exec = local(option1("exec", "execute jobs for this node"));
@@ -134,7 +140,7 @@ fn ping_nodes() -> Cloud<()> {
 }
 
 fn ping_one(mynode: Node, node: Node) -> Cloud<()> {
-    run_at(node, local(lift_io(move || put_mailbox(Ping(mynode.clone())))))
+    run_at(node, local(lift(move || put_mailbox(Ping(mynode.clone())))))
 }
 
 fn start_jobs() -> Trans<()> {
@@ -236,11 +242,16 @@ fn collectc_inner<A: Loggable + serde::Serialize + serde::de::DeserializeOwned +
             ctx.set(PrevClos { is_collect: true, ..(*p).clone() });
             Some(())
         }));
-        let tinit = local_io(|| get_micro_seconds());
+        let tinit = local(lift(|| get_micro_seconds()));
         let initial = on_all(Trans::new(|ctx| Some(Arc::new(Merged::of(ctx)))));
         let states = on_all(Trans::new(|_| Some(Arc::new(Mutex::new(None::<Merged>)))));
         let jobs = on_all(Trans::new(|_| Some(Arc::new(Mutex::new(Vec::<Job>::new())))));
-        let r = local(collect_for(n, (delta > 0).then(|| std::time::Duration::from_micros((tinit + delta).saturating_sub(get_micro_seconds()).max(1))), collected_branch(action.clone(), states.clone(), jobs.clone()).un_cloud()));
+        // `lift_cloud`: only the calling node goes on after the collection. A node that is called inside it replays the path through
+        // the collection and must stop with the response of its endpoint, as with any other collect
+        let r = lift_cloud(
+            move |t| collect_for(n, (delta > 0).then(|| std::time::Duration::from_micros((tinit + delta).saturating_sub(get_micro_seconds()).max(1))), t),
+            collected_branch(action.clone(), states.clone(), jobs.clone()),
+        );
         on_all(Trans::new(move |ctx| {
             // the state that goes on is the join of the one at the start and the ones at the end of the branches
             let merged = match &*states.lock().unwrap() {

@@ -22,7 +22,7 @@ use nodes4::*;
 
 fn push<T: Clone + Send + Sync + 'static>(out: &Arc<std::sync::Mutex<Vec<T>>>, v: T) -> Cloud<()> {
     let out = out.clone();
-    on_all(lift_io(move || out.lock().unwrap().push(v.clone())))
+    on_all(lift(move || out.lock().unwrap().push(v.clone())))
 }
 
 /// `wormhole`, `teleport`: composed by hand (`checkWormholeTeleportComposition`)
@@ -36,10 +36,10 @@ fn check_wormhole_teleport_composition() {
             let r = wormhole(n1.clone(), cdo! {
                 [n0, n1]
                 let _a = should_run_in(n0.clone());
-                let r = local_io(|| "HELLO".to_string());
+                let r = local(lift(|| "HELLO".to_string()));
                 let _t1 = teleport();
                 let _b = should_run_in(n1.clone());
-                let r2 = local_io({ let r = r.clone(); move || (r.clone(), "WORLD".to_string()) });
+                let r2 = local(lift({ let r = r.clone(); move || (r.clone(), "WORLD".to_string()) }));
                 let _t2 = teleport();
                 let _c = should_run_in(n0.clone());
                 cpure(r2.clone())
@@ -65,7 +65,7 @@ fn check_applicative_with_remote() {
                         let (n0, n1) = (n0.clone(), n1.clone());
                         cdo! {
                             [n0, n1]
-                            let r = at_remote(cdo! { [n1] let _s = should_run_in(n1.clone()); local_io(move || x.to_string()) });
+                            let r = at_remote(cdo! { [n1] let _s = should_run_in(n1.clone()); local(lift(move || x.to_string())) });
                             let _s0 = should_run_in(n0.clone());
                             cpure(r)
                         }
@@ -92,7 +92,7 @@ fn check_alternatives_with_at_remote() {
                     let n1 = n1.clone();
                     move |x: &'static str| {
                         let n1 = n1.clone();
-                        at_remote(cdo! { [n1] let _s = should_run_in(n1.clone()); local_io(move || x.to_string()) })
+                        at_remote(cdo! { [n1] let _s = should_run_in(n1.clone()); local(lift(move || x.to_string())) })
                     }
                 };
                 loggedc(remote_return("ALTER") | remote_return("NATIVE"))
@@ -141,7 +141,7 @@ fn check_empty_in_remote_node_when_the_remote_callback_to_the_caller() {
                 [n1, n2]
                 let _a = should_run_in(n1.clone());
                 run_at(n2.clone(), run_at(n1.clone(), cdo! { [n1] let _b = should_run_in(n1.clone()); cempty::<String>() })
-                    | cdo! { [n2] let _c = should_run_in(n2.clone()); local_io(|| "checkEmptyInRemoteNodeWhenTheRemoteCallbackToTheCaller".to_string()) })
+                    | cdo! { [n2] let _c = should_run_in(n2.clone()); local(lift(|| "checkEmptyInRemoteNodeWhenTheRemoteCallbackToTheCaller".to_string())) })
             });
             push(&out, r)
         }
@@ -157,8 +157,8 @@ fn check_alternative_distributed() {
         cdo! {
             [n1, n2, out]
             let _go = go();
-            let r = lift_cloud(|t| collect(0, t), run_at(n1.clone(), cdo! { [n1] let _s = should_run_in(n1.clone()); local_io(|| "hello".to_string()) })
-                | run_at(n2.clone(), cdo! { [n2] let _s = should_run_in(n2.clone()); local_io(|| "world".to_string()) }));
+            let r = lift_cloud(|t| collect(0, t), run_at(n1.clone(), cdo! { [n1] let _s = should_run_in(n1.clone()); local(lift(|| "hello".to_string())) })
+                | run_at(n2.clone(), cdo! { [n2] let _s = should_run_in(n2.clone()); local(lift(|| "world".to_string())) }));
             push(&out, r)
         }
     });
@@ -177,8 +177,8 @@ fn check_applicative_distributed() {
             let _go = go();
             let r = loggedc(clift2(
                 |a: String, b: String| a + &b,
-                run_at(n1.clone(), cdo! { [n1] let _s = should_run_in(n1.clone()); local_io(|| "HELLO ".to_string()) }),
-                run_at(n2.clone(), cdo! { [n2] let _s = should_run_in(n2.clone()); local_io(|| "WORLD ".to_string()) }),
+                run_at(n1.clone(), cdo! { [n1] let _s = should_run_in(n1.clone()); local(lift(|| "HELLO ".to_string())) }),
+                run_at(n2.clone(), cdo! { [n2] let _s = should_run_in(n2.clone()); local(lift(|| "WORLD ".to_string())) }),
             ));
             push(&out, r)
         }
@@ -197,7 +197,7 @@ fn check_monadic_distributed() {
             let r = run_at(n1.clone(), cdo! {
                 [n1, n2]
                 let _a = should_run_in(n1.clone());
-                let r = local_io(|| "HELLO".to_string());
+                let r = local(lift(|| "HELLO".to_string()));
                 run_at(n2.clone(), cdo! { [n2, r] let _b = should_run_in(n2.clone()); cpure(format!("{r}WORLD")) })
             });
             push(&out, r)
@@ -217,17 +217,17 @@ fn check_non_serializable_mutable_variables() {
             let _go = go();
             let r = run_at(n1.clone(), cdo! {
                 [n2]
-                let h = local_io(|| "HELLO".to_string());
-                let rf = on_all(lift_io(|| Arc::new(AtomicI64::new(0))));
+                let h = local(lift(|| "HELLO".to_string()));
+                let rf = on_all(lift(|| Arc::new(AtomicI64::new(0))));
                 let r = run_at(n2.clone(), cdo! {
                     [rf, h]
-                    let _w = on_all(lift_io({ let rf = rf.clone(); move || rf.store(1, Ordering::SeqCst) }));
-                    local_io({ let h = h.clone(); move || (h.clone(), "WORLD".to_string()) })
+                    let _w = on_all(lift({ let rf = rf.clone(); move || rf.store(1, Ordering::SeqCst) }));
+                    local(lift({ let h = h.clone(); move || (h.clone(), "WORLD".to_string()) }))
                 });
                 run_at(n2.clone(), cdo! {
                     [rf, r]
-                    let i = on_all(lift_io({ let rf = rf.clone(); move || rf.load(Ordering::SeqCst) }));
-                    local_io({ let r = r.clone(); move || (r.clone(), "WORLD".to_string(), i) })
+                    let i = on_all(lift({ let rf = rf.clone(); move || rf.load(Ordering::SeqCst) }));
+                    local(lift({ let r = r.clone(); move || (r.clone(), "WORLD".to_string(), i) }))
                 })
             });
             push(&out, r)
@@ -246,16 +246,16 @@ fn term(n: Node, i: i64, delay_ms: u64) -> Cloud<i64> {
     run_at(n.clone(), cdo! {
         [n]
         let _s = should_run_in(n.clone());
-        local_io(move || {
+        local(lift(move || {
             std::thread::sleep(Duration::from_millis(delay_ms));
             i
-        })
+        }))
     })
 }
 
 /// the value of an applicative is the same in every node: each node answers the value that it got
 fn same_in_every_node(nodes: Vec<Node>, r: Vec<i64>) -> Cloud<Vec<Vec<i64>>> {
-    let call = |n: Node, r: Vec<i64>| run_at(n, local_io(move || r.clone()));
+    let call = |n: Node, r: Vec<i64>| run_at(n, local(lift(move || r.clone())));
     cdo! {
         [nodes, r, call]
         let a = call(nodes[1].clone(), r.clone());
@@ -398,8 +398,8 @@ fn check_run_at_self_in_called_node() {
             let r = run_at(n1.clone(), cdo! {
                 []
                 let me = local(get_my_node());
-                let a = run_at(me.clone(), local_io(|| 5i64));
-                let b = run_at(me.clone(), local_io(|| 6i64));
+                let a = run_at(me.clone(), local(lift(|| 5i64)));
+                let b = run_at(me.clone(), local(lift(|| 6i64)));
                 cpure((a, b))
             });
             push(&out, r)
@@ -419,7 +419,7 @@ fn check_on_nodes_from_called_node() {
         let base = nodes[0].port;
         let calls = nodes.iter().rev().fold(cempty::<()>(), |rest, n| {
             let c = ms[(n.port - base) as usize].clone();
-            run_at(n.clone(), local_io(move || { c.fetch_add(1, Ordering::SeqCst); })) | rest
+            run_at(n.clone(), local(lift(move || { c.fetch_add(1, Ordering::SeqCst); }))) | rest
         });
         cdo! {
             [n1, out, calls]
@@ -469,7 +469,7 @@ fn test_finish_in_remote() {
             let _go = go();
             let _t = track(s.clone());
             let r = lift_cloud(|t| collect(5, t), run_at(n1.clone(), local(slow_items(p.clone()))));
-            let back = run_at(n1.clone(), local_io(|| "BACK".to_string()));
+            let back = run_at(n1.clone(), local(lift(|| "BACK".to_string())));
             push(&out, (r.len(), back))
         }
     });
@@ -511,4 +511,179 @@ fn the_kill_goes_through_a_chain_of_calls() {
     assert!(c1 < 50, "node 2 went on producing: {c1} of 100");
     assert_eq!(c1, c2, "node 2 was still producing after the caller had its results");
     assert_nothing_hangs(&starts);
+}
+
+/// Concurrent visits of the same call (`for_` + `run_at`): they share the endpoint of the caller. Every answer arrives, the
+/// subscription is removed with the last final message (so a `collect` of all of them ends) and nothing is left hanging
+#[test]
+fn concurrent_visits_of_a_call_get_every_answer() {
+    let starts: Starts = Arc::default();
+    let s = starts.clone();
+    let out = run_in_four_nodes(10101, move |nodes, out| {
+        let (n1, s) = (nodes[1].clone(), s.clone());
+        cdo! {
+            [n1, out, s]
+            let _go = go();
+            let _t = track(s.clone());
+            let r = lift_cloud(
+                |t| collect(0, t),
+                cdo! {
+                    [n1]
+                    let i = local(for_((1..=20i64).collect::<Vec<_>>()));
+                    run_at(n1.clone(), local(lift(move || i * 10)))
+                },
+            );
+            push(&out, {
+                let mut r = r.clone();
+                r.sort();
+                r
+            })
+        }
+    });
+    assert_eq!(wait_for(&out, 1), vec![(1..=20i64).map(|i| i * 10).collect::<Vec<_>>()]);
+    assert_nothing_hangs(&starts);
+}
+
+/// Three nodes run the same program. Each one has a stream of its own (two items); after `sync_nodes` the rest of the program
+/// runs in all three nodes for every item of every stream: each node ends with the streams of all of them together
+#[test]
+fn sync_makes_every_node_get_all_the_streams() {
+    let base = 10201u16;
+    let nodes: Vec<Node> = (0..3).map(|i| create_node("127.0.0.1", base + i)).collect();
+    let out: Arc<std::sync::Mutex<Vec<(u16, i64)>>> = Arc::default();
+    for n in nodes.iter().rev() {
+        let (peers, out) = (nodes.clone(), out.clone());
+        let program = cdo! {
+            [peers, out]
+            let me = on_all(get_my_node());
+            let _start = local(get_mailbox_key::<String, String>(format!("start-{}", me.port)));
+            let x = local(for_(vec![me.port as i64 * 10 + 1, me.port as i64 * 10 + 2]));
+            let _s = sync_nodes(peers.clone());
+            let here = on_all(get_my_node());
+            push(&out, (here.port, x))
+        };
+        init_web_app(n.clone(), program).run(&mut Ctx::new());
+    }
+    std::thread::sleep(Duration::from_millis(300));
+    for n in &nodes {
+        put_mailbox_key(format!("start-{}", n.port), "go".to_string());
+    }
+    let got = wait_for(&out, 18);
+    for n in &nodes {
+        let mut items: Vec<i64> = got.iter().filter(|(p, _)| *p == n.port).map(|(_, x)| *x).collect();
+        items.sort();
+        let expected: Vec<i64> = nodes.iter().flat_map(|m| [m.port as i64 * 10 + 1, m.port as i64 * 10 + 2]).collect::<std::collections::BTreeSet<_>>().into_iter().collect();
+        assert_eq!(items, expected, "node {} got {:?} of {:?}", n.port, items, got);
+    }
+    assert_eq!(got.len(), 18, "{got:?}");
+}
+
+/// Two peers and three workers, announced at runtime: two to the first peer and one to the second. Each peer ends with its own
+/// aggregate and with the one of the other: the results of the three workers
+#[test]
+fn federated_peers_get_the_results_of_all_the_workers() {
+    let base = 10301u16;
+    let nodes: Vec<Node> = (0..5).map(|i| create_node("127.0.0.1", base + i)).collect();
+    let (peers, workers) = (nodes[..2].to_vec(), nodes[2..].to_vec());
+    let out: Arc<std::sync::Mutex<Vec<(u16, Vec<i64>)>>> = Arc::default();
+    for n in nodes.iter().rev() {
+        let (ps, out) = (peers.clone(), out.clone());
+        let work = cdo! { let me = on_all(get_my_node()); local(lift(move || me.port as i64 * 10)) };
+        let program = cdo! {
+            [ps, out, work]
+            let me = on_all(get_my_node());
+            let _start = local(get_mailbox_key::<String, String>(format!("start-{}", me.port)));
+            let r = federated(ps.clone(), 1_500_000, work.clone());
+            let here = on_all(get_my_node());
+            push(&out, (here.port, { let mut r = r.clone(); r.sort(); r }))
+        };
+        init_web_app(n.clone(), program).run(&mut Ctx::new());
+    }
+    std::thread::sleep(Duration::from_millis(300));
+    for p in &peers {
+        put_mailbox_key(format!("start-{}", p.port), "go".to_string());
+    }
+    std::thread::sleep(Duration::from_millis(300));
+    // the workers announce themselves, when the peers are already collecting
+    put_mailbox_key(format!("workers-{}", peers[0].port), workers[0].clone());
+    put_mailbox_key(format!("workers-{}", peers[0].port), workers[1].clone());
+    put_mailbox_key(format!("workers-{}", peers[1].port), workers[2].clone());
+    let got = {
+        let t0 = std::time::Instant::now();
+        while out.lock().unwrap().iter().filter(|(p, _)| peers.iter().any(|n| n.port == *p)).count() < 4 && t0.elapsed() < Duration::from_secs(15) {
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        out.lock().unwrap().clone()
+    };
+    let per_peer = |p: u16| { let mut v: Vec<Vec<i64>> = got.iter().filter(|(q, _)| *q == p).map(|(_, r)| r.clone()).collect(); v.sort(); v };
+    // a worker that is called inside the collection replays the path to it and stops there: it does not go on with the program
+    std::thread::sleep(Duration::from_millis(500));
+    let got = out.lock().unwrap().clone();
+    assert!(got.iter().all(|(p, _)| peers.iter().any(|n| n.port == *p)), "a worker went on after the collection: {got:?}");
+    // the aggregate of each peer (its own workers) arrives at the two peers
+    let expected = vec![vec![103030, 103040], vec![103050]];
+    assert_eq!(per_peer(peers[0].port), expected, "{got:?}");
+    assert_eq!(per_peer(peers[1].port), expected, "{got:?}");
+}
+
+/// Successive `collectc` that call other nodes: each round gets the results of all its calls. The calls of a collect start at
+/// the root of the called node: the closure where the previous round left the dialogue is gone when the finish of that round
+/// arrives, which is concurrent with the next round.
+#[test]
+fn successive_collectc_rounds_get_all_their_results() {
+    let base = 10601u16;
+    let nodes: Vec<Node> = (0..3).map(|i| create_node("127.0.0.1", base + i)).collect();
+    let (peer, w1, w2) = (nodes[0].clone(), nodes[1].clone(), nodes[2].clone());
+    let call = |w: Node| run_at(w, cdo! { let m = on_all(get_my_node()); local(lift(move || m.port as i64)) });
+    let out: Arc<std::sync::Mutex<Vec<(usize, Vec<i64>)>>> = Arc::default();
+    for n in nodes.iter().rev() {
+        let (out, w1, w2) = (out.clone(), w1.clone(), w2.clone());
+        let program = cdo! {
+            [out, w1, w2, call]
+            let me = on_all(get_my_node());
+            let _start = local(get_mailbox_key::<String, String>(format!("start-{}", me.port)));
+            let r1 = collectc(0, 1_500_000, call(w1.clone()) | call(w2.clone()));
+            let _a = local(lift({ let (out, r1, me) = (out.clone(), r1.clone(), me.clone()); move || if me.port == base { out.lock().unwrap().push((1, r1.clone())) } }));
+            let r2 = collectc(0, 1_500_000, call(w1.clone()) | call(w2.clone()));
+            let _b = local(lift({ let (out, r2, me) = (out.clone(), r2.clone(), me.clone()); move || if me.port == base { out.lock().unwrap().push((2, r2.clone())) } }));
+            let r3 = collectc(0, 1_500_000, call(w1.clone()) | call(w2.clone()));
+            local(lift({ let (out, r3, me) = (out.clone(), r3.clone(), me.clone()); move || if me.port == base { out.lock().unwrap().push((3, r3.clone())) } }))
+        };
+        init_web_app(n.clone(), program).run(&mut Ctx::new());
+    }
+    std::thread::sleep(Duration::from_millis(300));
+    put_mailbox_key(format!("start-{}", peer.port), "go".to_string());
+    let t0 = std::time::Instant::now();
+    while out.lock().unwrap().len() < 3 && t0.elapsed() < Duration::from_secs(15) {
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    let got = out.lock().unwrap().clone();
+    assert_eq!(got.len(), 3, "{got:?}");
+    for (round, mut rs) in got {
+        rs.sort();
+        assert_eq!(rs, vec![10602, 10603], "round {round}");
+    }
+}
+
+/// `mclustered`: the results of all the nodes (this one included) are joined with `mappend` once all of them have answered
+#[test]
+fn mclustered_joins_the_results_of_all_the_nodes() {
+    let base = 10701u16;
+    let nodes: Vec<Node> = (0..3).map(|i| create_node("127.0.0.1", base + i)).collect();
+    let out: Arc<std::sync::Mutex<Vec<Vec<i64>>>> = Arc::default();
+    for n in nodes.iter().rev() {
+        let (others, out) = (nodes.clone(), out.clone());
+        let program = cdo! {
+            [others, out]
+            let me = on_all(get_my_node());
+            let _start = local(get_mailbox_key::<String, String>(format!("start-{}", me.port)));
+            let _n = local(add_nodes(others.clone()));
+            let r = mclustered(cdo! { let m = on_all(get_my_node()); local(lift(move || vec![m.port as i64])) });
+            push(&out, { let mut r = r.clone(); r.sort(); r })
+        };
+        init_web_app(n.clone(), program).run(&mut Ctx::new());
+    }
+    std::thread::sleep(Duration::from_millis(300));
+    put_mailbox_key(format!("start-{}", base), "go".to_string());
+    assert_eq!(wait_for(&out, 1), vec![vec![10701, 10702, 10703]]);
 }

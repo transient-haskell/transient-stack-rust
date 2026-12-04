@@ -241,7 +241,7 @@ fn send_cookies(ctx: &mut Ctx, conn: &Connection) {
         msend(conn, &cs.iter().map(|(n, v)| format!("Set-Cookie: {n}={v}\r\n")).collect::<String>());
         // the cookies are the last of the headers if nothing else is sent: the response may have no body yet
         if let Some(ConnKind::Http(s)) = &*conn.kind.lock().unwrap() {
-            s.close_headers();
+            s.close_headers(conn.id);
         }
     }
 }
@@ -337,7 +337,9 @@ fn get_session_data(ctx: &Ctx) -> Option<Arc<HashMap<TypeId, Arc<dyn Any + Send 
 fn merge_session(ctx: &mut Ctx, stored: &HashMap<TypeId, Arc<dyn Any + Send + Sync>>) {
     let current = ctx.data.clone();
     let mut merged: HashMap<TypeId, Arc<dyn Any + Send + Sync>> = (*current).clone();
-    for (k, v) in stored {
+    // the response goes to the connection of the request that arrives, not to the one stored with the session, which is
+    // the one of a previous request
+    for (k, v) in stored.iter().filter(|(k, _)| **k != TypeId::of::<Connection>()) {
         merged.insert(*k, v.clone());
     }
     if let (Some(x), Some(y)) = (stored.get(&TypeId::of::<PrevClos>()), current.get(&TypeId::of::<PrevClos>())) {
@@ -413,8 +415,12 @@ where
         // publish immediately if we are inside a publish block
         let (visible, keys) = ctx.get::<Publishing>().map(|p| (p.visible, p.keys.clone())).unwrap_or((true, Vec::new()));
         let idata = InputData { ident: ident.clone(), message: msg.clone(), req: httpreqsess };
+        // the same endpoint of the same session is published once, however many times the execution passes through it
         for k in &keys {
-            published_map().lock().unwrap().entry(k.clone()).or_default().insert(0, idata.clone());
+            let mut map = published_map().lock().unwrap();
+            let list = map.entry(k.clone()).or_default();
+            list.retain(|d| !(d.ident == idata.ident && d.req.requrl == idata.req.requrl));
+            list.insert(0, idata.clone());
         }
 
         // the endpoints are in a cell shared with the console command `endpt`, if it was created before
@@ -433,8 +439,13 @@ where
                 // (string "e/" >> string "e/") <|> return "e/"
                 or(tdo! { string("e/"); string("e/") }, pure("e/".to_string())).run(ctx);
             } else {
+                end_with_response(&conn_send).run(ctx);
                 send_cookies(ctx, &conn_send);
-                if visible && !log.recover {
+                // a replay does not send the description. But a request is waiting for it when there is an open response
+                // and nothing is left to replay, even if the continuation that serves it was created by a replay (after a
+                // restart) and keeps the `recover` flag
+                let waiting = matches!(&*conn_send.kind.lock().unwrap(), Some(ConnKind::Http(s)) if s.is_open(conn_send.id));
+                if visible && (!log.recover || waiting && log.rest_log.first().is_none()) {
                     msend(&conn_send, &chunk(&tosend));
                 }
             }
@@ -446,6 +457,8 @@ where
             endpoint_etc(ident2);
             let r = read_response;
             init_session(id_session);
+            // the output that follows answers the request that has arrived
+            del_data::<Answering>();
             pure(r)
         }
         .run(ctx)
@@ -486,8 +499,82 @@ pub fn moutput<A: Serialize>(x: &A) -> Cloud<()> {
 fn send_fragment(tosend: String) -> Trans<()> {
     Trans::new(move |ctx| {
         let conn = (*ctx.get::<Connection>()?).clone();
+        end_with_response(&conn).run(ctx);
         msend(&conn, &chunk(&tosend));
         Some(())
+    })
+}
+
+/// The mark of a computation that has already taken the charge of ending the response (`InitSendSequence`)
+#[derive(Clone)]
+struct Answering;
+
+/// The first output of the computation that responds to a request takes the charge of ending the response: it ends when
+/// no thread of that computation is running. A thread that only waits (the next `minput`, for example) does not count, so
+/// a chain of `minput`s ends each response, and the alternatives share one response. The next request starts again
+/// (`minput` removes the mark when it receives it) (`endWithResponse`).
+fn end_with_response(conn: &Connection) -> Trans<()> {
+    let http = match &*conn.kind.lock().unwrap() {
+        Some(ConnKind::Http(s)) => Some(s.clone()),
+        _ => None,
+    };
+    let request = conn.id;
+    Trans::new(move |ctx| {
+        let Some(sock) = http.clone().filter(|_| ctx.get::<Answering>().is_none()) else { return Some(()) };
+        sock.take_charge(request, ResponseState::Answering);
+        ctx.set(Answering);
+        on_wait_threads(move |_| {
+            let sock = sock.clone();
+            lift(move || sock.end_response(request, ResponseState::Answering))
+        })
+        .run(ctx)
+    })
+}
+
+/// The stream of each browser session (the key is the name of its node, `httpnode-<session>`)
+fn session_streams() -> &'static Mutex<HashMap<String, (Arc<HttpSock>, usize)>> {
+    static S: OnceLock<Mutex<HashMap<String, (Arc<HttpSock>, usize)>>> = OnceLock::new();
+    S.get_or_init(Default::default)
+}
+
+/// The response of the request in which this runs is a stream: it is not ended when there is no more work to do for the
+/// request, but when the computation of the stream finishes (no threads nor listeners remain in it). Every other response
+/// ends by itself. A browser session has one stream: a new one ends the previous (`mstream`).
+///
+/// ```text
+/// enter_bid() | mstream(local(stream_bids()))
+/// ```
+///
+/// The client receives each message when it is sent (with `curl`, use `-N` if its output is not a terminal).
+pub fn mstream<A: Loggable + Clone + Send + Sync + 'static>(stream: Cloud<A>) -> Cloud<A> {
+    cdo! {
+        [stream]
+        local(start_stream());
+        stream
+    }
+}
+
+/// Marks the response of the request as a stream, which ends when what follows finishes
+fn start_stream() -> Trans<()> {
+    Trans::new(|ctx| {
+        let http = ctx.get::<Connection>().filter(|_| !ctx.log.recover).and_then(|c| match &*c.kind.lock().unwrap() {
+            Some(ConnKind::Http(s)) => Some((s.clone(), c.id, c.remote_node.lock().unwrap().clone())),
+            _ => None,
+        });
+        let Some((sock, request, node)) = http else { return Some(()) };
+        sock.take_charge(request, ResponseState::Streaming);
+        if let Some(node) = node {
+            let previous = session_streams().lock().unwrap().insert(node.host, (sock.clone(), request));
+            if let Some((sock, previous)) = previous.filter(|(_, previous)| *previous != request) {
+                sock.end_response(previous, ResponseState::Streaming);
+            }
+        }
+        // in a thread of its own: the finish must see only the stream, not the listeners of the other alternatives
+        on_finish(move |_| {
+            let sock = sock.clone();
+            lift(move || sock.end_response(request, ResponseState::Streaming))
+        })
+        .run(ctx)
     })
 }
 
@@ -547,9 +634,7 @@ pub fn published(key: &str) -> Cloud<()> {
 /// restores the context (`sendOption`)
 fn send_option(ctx: &mut Ctx, msg: &str, req: &HttpReq) {
     set_session_data(ctx);
-    if let Some(conn) = ctx.get::<Connection>() {
-        msend(&conn, &chunk(&format!("{{ \"msg\":{msg}, \"req\":{}}}", serde_json::to_string(req).unwrap())));
-    }
+    send_fragment(format!("{{ \"msg\":{msg}, \"req\":{}}}", serde_json::to_string(req).unwrap())).run(ctx);
 }
 
 /// The URL of the current point of the computation (`getURL`)
@@ -565,7 +650,7 @@ pub fn get_url() -> Trans<String> {
 pub fn show_url() -> Trans<()> {
     tdo! {
         let u = get_url();
-        lift_io(move || println!("{u}"))
+        lift(move || println!("{u}"))
     }
 }
 
@@ -599,7 +684,7 @@ fn list_endpoints() -> Trans<std::collections::BTreeMap<String, HttpReq>> {
 
 /// Prints the `curl` command that invokes the endpoint `ident`
 fn show_how_to_call(endpts: std::collections::BTreeMap<String, HttpReq>, ident: String) -> Trans<()> {
-    lift_io(move || match endpts.get(&ident) {
+    lift(move || match endpts.get(&ident) {
         None => println!("No such endpoint: {ident}"),
         Some(r) => {
             println!("\nYou can invoque this endpoint with:");

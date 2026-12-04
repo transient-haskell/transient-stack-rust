@@ -33,20 +33,20 @@ fn calls() -> Cloud<()> {
     cdo! {
         local(option("go", "run the test"));
         let nodes = local(get_nodes());
-        let first = run_at(peer(&nodes), local_io(|| {
+        let first = run_at(peer(&nodes), local(lift(|| {
             println!("PEER SERVES 1");
             1i64
-        }));
-        let _pause = local_io(|| {
+        })));
+        let _pause = local(lift(|| {
             println!("CALLER WAITS");
             std::thread::sleep(Duration::from_secs(4));
             0i64
-        });
-        let second = run_at(peer(&nodes), local_io(|| {
+        }));
+        let second = run_at(peer(&nodes), local(lift(|| {
             println!("PEER SERVES 2");
             2i64
-        }));
-        on_all(lift_io(move || println!("RESULT {first} {second}")))
+        })));
+        on_all(lift(move || println!("RESULT {first} {second}")))
     }
 }
 
@@ -54,16 +54,16 @@ fn calls() -> Cloud<()> {
 fn endpoint_program() -> Cloud<()> {
     cdo! {
         local(option("go", "run the test"));
-        let a = local_io(|| {
+        let a = local(lift(|| {
             println!("STEP A");
             1i64
-        });
+        }));
         on_all(endpoint_here());
-        let b = local_io(|| {
+        let b = local(lift(|| {
             println!("STEP B");
             2i64
-        });
-        on_all(lift_io(move || println!("RESULT {a} {b}")))
+        }));
+        on_all(lift(move || println!("RESULT {a} {b}")))
     }
 }
 
@@ -71,30 +71,29 @@ fn endpoint_program() -> Cloud<()> {
 /// `jobs exec`, the job is replayed and the node responds to the caller, which is still waiting.
 fn job_program() -> Cloud<()> {
     cdo! {
-        run_jobs();
         local(option("go", "run the test"));
         let nodes = local(get_nodes());
         let r = run_at(peer(&nodes), cdo! {
-            let x = local_io(|| "before".to_string());
+            let x = local(lift(|| "before".to_string()));
             job();
-            let _wait = local_io(|| {
+            let _wait = local(lift(|| {
                 println!("N1 WORKING");
                 std::thread::sleep(Duration::from_millis(std::env::var("RR_DELAY").ok().and_then(|d| d.parse().ok()).unwrap_or(6000)));
                 0i64
-            });
+            }));
             cpure(format!("{x} after"))
         });
-        on_all(lift_io({ let r = r.clone(); move || println!("RESULT {r}") }))
+        on_all(lift({ let r = r.clone(); move || println!("RESULT {r}") }))
     }
 }
 
 /// A call to a node that takes `d` ms to give its number `i`
 fn term(node: Node, d: u64, i: i64) -> Cloud<i64> {
-    run_at(node, local_io(move || {
+    run_at(node, local(lift(move || {
         std::thread::sleep(Duration::from_millis(d));
         println!("TERM{i} executed");
         i
-    }))
+    })))
 }
 
 /// The applicative of the calls to all the known nodes, then a call to each of them with the result, as AppWait.hs and
@@ -102,7 +101,6 @@ fn term(node: Node, d: u64, i: i64) -> Cloud<i64> {
 fn app_program(delays: Vec<u64>, with_job: bool) -> Cloud<()> {
     cdo! {
         [delays]
-        run_jobs();
         local(option("go", "run the test"));
         let nodes = local(get_nodes());
         app_with(nodes[1..].to_vec(), delays, with_job)
@@ -116,7 +114,7 @@ fn app_with(peers: Vec<Node>, delays: Vec<u64>, with_job: bool) -> Cloud<()> {
     cdo! {
         [peers]
         let r = all;
-        local_io({ let r = r.clone(); move || println!("APPLICATIVE RESOLVED {r:?}") });
+        local(lift({ let r = r.clone(); move || println!("APPLICATIVE RESOLVED {r:?}") }));
         after_applicative(with_job, peers, r)
     }
 }
@@ -127,7 +125,7 @@ fn after_applicative(with_job: bool, peers: Vec<Node>, r: Vec<i64>) -> Cloud<()>
         cdo! {
             [r]
             job();
-            local_io(move || println!("AFTER JOB {r:?}"))
+            local(lift(move || println!("AFTER JOB {r:?}")))
         }
     } else {
         calls_to_peers(peers, r)
@@ -137,13 +135,13 @@ fn after_applicative(with_job: bool, peers: Vec<Node>, r: Vec<i64>) -> Cloud<()>
 /// A call to each node with the result of the applicative, in sequence, and the end
 fn calls_to_peers(peers: Vec<Node>, r: Vec<i64>) -> Cloud<()> {
     match peers.split_first() {
-        None => local_io(|| println!("TEST END")),
+        None => local(lift(|| println!("TEST END"))),
         Some((peer, rest)) => {
             let (rest, k) = (rest.to_vec(), peer.port);
             cdo! {
                 [rest, r]
-                let back = run_at(peer.clone(), local_io({ let r = r.clone(); move || { println!("AFTER APPLICATIVE AT {k} {r:?}"); r.clone() } }));
-                local_io(move || println!("BACK FROM {k} {back:?}"));
+                let back = run_at(peer.clone(), local(lift({ let r = r.clone(); move || { println!("AFTER APPLICATIVE AT {k} {r:?}"); r.clone() } })));
+                local(lift(move || println!("BACK FROM {k} {back:?}")));
                 calls_to_peers(rest, r)
             }
         }
@@ -154,15 +152,14 @@ fn calls_to_peers(peers: Vec<Node>, r: Vec<i64>) -> Cloud<()> {
 /// up and runs its jobs, it pings the known nodes and the caller launches the job again (runping.sh).
 fn ping_program() -> Cloud<()> {
     let call = cdo! {
-        run_jobs();
         local(option("go", "run the test"));
         let nodes = local(get_nodes());
         job();
-        let r = run_at(peer(&nodes), local_io(|| {
+        let r = run_at(peer(&nodes), local(lift(|| {
             println!("WORK");
             7i64
-        }));
-        local_io(move || println!("RESULT {r}"))
+        })));
+        local(lift(move || println!("RESULT {r}")))
     };
     input_nodes() | call
 }

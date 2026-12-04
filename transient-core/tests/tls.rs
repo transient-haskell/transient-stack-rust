@@ -52,9 +52,9 @@ fn calls(nodes: Vec<Node>, out: Arc<Mutex<Vec<(String, String)>>>) -> Cloud<()> 
     cdo! {
         [n1, n2, out]
         let _go = go();
-        let a = run_at(n1.clone(), local_io(|| "HELLO".to_string()));
-        let b = run_at(n2.clone(), local_io(|| "WORLD".to_string()));
-        on_all(lift_io({ let out = out.clone(); move || out.lock().unwrap().push((a.clone(), b.clone())) }))
+        let a = run_at(n1.clone(), local(lift(|| "HELLO".to_string())));
+        let b = run_at(n2.clone(), local(lift(|| "WORLD".to_string())));
+        on_all(lift({ let out = out.clone(); move || out.lock().unwrap().push((a.clone(), b.clone())) }))
     }
 }
 
@@ -110,8 +110,8 @@ fn the_traffic_between_nodes_is_encrypted() {
         init_web_app(n.clone(), cdo! {
             [relay, o]
             let _go = go();
-            let r = run_at(relay.clone(), local_io(|| "HELLOSECRETVALUE".to_string()));
-            on_all(lift_io(move || o.lock().unwrap().push(r.clone())))
+            let r = run_at(relay.clone(), local(lift(|| "HELLOSECRETVALUE".to_string())));
+            on_all(lift(move || o.lock().unwrap().push(r.clone())))
         })
         .run(&mut Ctx::new());
     }

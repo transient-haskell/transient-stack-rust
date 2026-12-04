@@ -19,7 +19,7 @@ pub fn distrib_stream() -> Cloud<()> {
         local(option("fire", "fire"));
         // `take 10 (repeat "hello world")`: the original streams without end
         let r = clustered(local(choose(vec!["hello world".to_string(); 10])));
-        local_io(move || println!("{r}"))
+        local(lift(move || println!("{r}")))
     }
 }
 

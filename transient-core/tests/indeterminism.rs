@@ -16,7 +16,7 @@ type Log = Arc<Mutex<Vec<String>>>;
 
 fn say(log: &Log, s: impl Into<String>) -> Trans<()> {
     let (log, s) = (log.clone(), s.into());
-    lift_io(move || log.lock().unwrap().push(s.clone()))
+    lift(move || log.lock().unwrap().push(s.clone()))
 }
 
 fn lines(log: &Log) -> Vec<String> {
@@ -32,7 +32,7 @@ fn f1_for_runs_the_rest_in_this_thread_in_order() {
     let i2 = ids.clone();
     let t = tdo! { [log, i2]
         let x = for_(vec![1, 2, 3]);
-        lift_io(move || i2.lock().unwrap().push(thread::current().id()));
+        lift(move || i2.lock().unwrap().push(thread::current().id()));
         say(&log, format!("for {x}"))
     };
     assert_eq!(keep_all(t).len(), 3);
@@ -68,7 +68,7 @@ fn c1_choose_runs_each_element_in_its_own_thread() {
     let log = Log::default();
     let t = tdo! { [log]
         let x = choose(vec![1u64, 2, 3]);
-        lift_io(move || sleep(ms(x * 30)));
+        lift(move || sleep(ms(x * 30)));
         say(&log, format!("choose {x}"))
     };
     assert_eq!(keep_all(t).len(), 3);
@@ -81,7 +81,7 @@ fn c2_choose_with_threads_1_goes_one_at_a_time() {
     let t0 = Instant::now();
     let t = tdo! { [log]
         let x = threads(1, choose(vec![1, 2, 3]));
-        lift_io(|| sleep(ms(30)));
+        lift(|| sleep(ms(30)));
         say(&log, format!("choose1 {x}"))
     };
     assert_eq!(keep_all(t).len(), 3);
@@ -111,7 +111,7 @@ fn g1_group_of_events_in_several_threads() {
 fn s1_sync_waits_for_all_the_threads_and_gives_the_list() {
     let log = Log::default();
     let t = tdo! { [log]
-        let rs = sync(tdo! { let x = choose(vec![1u64, 2, 3]); lift_io(move || sleep(ms(x * 10))); pure(x) });
+        let rs = sync(tdo! { let x = choose(vec![1u64, 2, 3]); lift(move || sleep(ms(x * 10))); pure(x) });
         say(&log, format!("sync {}", rs.len()))
     };
     assert_eq!(keep_all(t).len(), 1);
@@ -133,7 +133,7 @@ fn s2_sync_without_results_runs_the_alternative() {
 fn s3_sync1_gives_the_first_result() {
     let log = Log::default();
     let t = tdo! { [log]
-        let x = sync1(tdo! { let x = choose(vec![3u64, 1, 2]); lift_io(move || sleep(ms(x * 30))); pure(x) });
+        let x = sync1(tdo! { let x = choose(vec![3u64, 1, 2]); lift(move || sleep(ms(x * 30))); pure(x) });
         say(&log, format!("sync1 {x}"))
     };
     keep_all(t);
@@ -175,7 +175,7 @@ fn t1_group_by_time_groups_what_arrives_in_each_interval() {
     });
     let t = tdo! { [t2]
         let xs = group_by_time(ms(100), events);
-        lift_io(move || t2.lock().unwrap().push(xs.clone()));
+        lift(move || t2.lock().unwrap().push(xs.clone()));
         if t2.lock().unwrap().len() >= 3 { exit(()) } else { pure(()) }
     };
     assert_eq!(keep_with(|| Cursor::new(""), t), Ok(()));
@@ -300,7 +300,7 @@ fn sleep_keeps_the_slot_of_the_thread_that_waits() {
     let t = tdo! {
         let x = threads(1, choose(vec![1, 2, 3]));
         transient_core::sleep(Duration::from_millis(80));
-        lift_io(move || (x, t0.elapsed().as_millis() as u64))
+        lift(move || (x, t0.elapsed().as_millis() as u64))
     };
     let mut rs = keep_all(t);
     rs.sort();

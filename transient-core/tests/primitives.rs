@@ -29,7 +29,7 @@ fn nested_abduce_runs_the_rest_once() {
     let t = tdo! { [m]
         abduce();
         abduce();
-        lift_io(move || m.fetch_add(1, Ordering::SeqCst))
+        lift(move || m.fetch_add(1, Ordering::SeqCst))
     };
     assert_eq!(keep_all(t).len(), 1);
     assert_eq!(n.load(Ordering::SeqCst), 1);
@@ -54,7 +54,7 @@ fn applicative_parallel_terms_give_the_result() {
 // with one of the terms slower there is no race: a single result
 #[test]
 fn applicative_parallel_terms_with_different_speed_give_one_result() {
-    let slow = tdo! { abduce(); lift_io(|| { std::thread::sleep(std::time::Duration::from_millis(20)); 1 }) };
+    let slow = tdo! { abduce(); lift(|| { std::thread::sleep(std::time::Duration::from_millis(20)); 1 }) };
     let fast = tdo! { abduce(); pure(2) };
     assert_eq!(keep_all(slow + fast), [3]);
 }
@@ -74,7 +74,7 @@ fn if_else_and_match_inside_tdo() {
         tdo! {
             let x = tdo! { abduce(); pure(n) };
             let size = if x > 3 { pure("big") } else { pure("small") };
-            if x % 2 == 0 { pure(()) } else { lift_io(|| ()) };
+            if x % 2 == 0 { pure(()) } else { lift(|| ()) };
             match size {
                 "big" => pure(x * 10),
                 _ => pure(x),
@@ -103,7 +103,7 @@ fn async_runs_in_another_thread() {
 #[test]
 fn threads_zero_runs_the_task_in_the_current_thread() {
     let main = thread::current().id();
-    let r = keep_all(threads(0, tdo! { abduce(); lift_io(|| thread::current().id()) }));
+    let r = keep_all(threads(0, tdo! { abduce(); lift(|| thread::current().id()) }));
     assert_eq!(r, [main]);
 }
 
@@ -145,7 +145,7 @@ fn threads_n_limits_concurrent_tasks() {
             let i = n.fetch_add(1, Ordering::SeqCst) + 1;
             if i <= 6 { StreamData::More(i) } else { StreamData::Done }
         });
-        lift_io(move || {
+        lift(move || {
             let now = running.fetch_add(1, Ordering::SeqCst) + 1;
             peak.fetch_max(now, Ordering::SeqCst);
             thread::sleep(Duration::from_millis(20));
@@ -175,7 +175,7 @@ fn wait_events_continues_each_event_in_its_own_thread() {
             let i = wait_events(src);
             // each continuation waits for the other two to have started: they can only all be waiting at once if they run at the same
             // time in different threads, whether a task is a thread of the system or a task of a pool
-            lift_io(move || {
+            lift(move || {
                 ids2.lock().unwrap().push(thread::current().id());
                 let t0 = std::time::Instant::now();
                 while ids2.lock().unwrap().len() < 3 && t0.elapsed() < Duration::from_secs(4) {
@@ -188,7 +188,7 @@ fn wait_events_continues_each_event_in_its_own_thread() {
         tdo! {
             [tx]
             let i = t;
-            lift_io(move || tx.lock().unwrap().send(i).unwrap());
+            lift(move || tx.lock().unwrap().send(i).unwrap());
             empty::<()>()
         }
         .run(&mut ctx);
@@ -203,7 +203,7 @@ fn wait_events_continues_each_event_in_its_own_thread() {
 fn fork_runs_in_parallel_and_continues() {
     let n = Arc::new(AtomicUsize::new(0));
     let t = tdo! { [n]
-        fork(lift_io({ let n = n.clone(); move || { thread::sleep(Duration::from_millis(20)); n.fetch_add(1, Ordering::SeqCst); } }));
+        fork(lift({ let n = n.clone(); move || { thread::sleep(Duration::from_millis(20)); n.fetch_add(1, Ordering::SeqCst); } }));
         pure("sigue")
     };
     assert_eq!(keep_all(t), ["sigue"]);
@@ -241,7 +241,7 @@ fn option_stays_active_and_runs_the_rest_each_time() {
     let c = Arc::new(AtomicUsize::new(0));
     let t = tdo! { [c]
         option("inc", "add one");
-        let n = lift_io(move || c.fetch_add(1, Ordering::SeqCst) + 1);
+        let n = lift(move || c.fetch_add(1, Ordering::SeqCst) + 1);
         if n == 3 { exit(n) } else { pure(()) }
     };
     assert_eq!(keep_with(console("inc inc inc\n"), t), Ok(3usize));
@@ -254,7 +254,7 @@ fn nothing_left_to_happen_ends_keep() {
 
 #[test]
 fn keep_waits_for_a_task_that_calls_exit_later() {
-    let t = tdo! { abduce(); lift_io(|| thread::sleep(Duration::from_millis(30))); exit("listo") };
+    let t = tdo! { abduce(); lift(|| thread::sleep(Duration::from_millis(30))); exit("listo") };
     assert_eq!(keep_with(console(""), t), Ok("listo"));
 }
 
@@ -292,7 +292,7 @@ fn an_option_finds_its_arguments_when_it_is_executed_late_or_out_of_order() {
     let t = tdo! {
         option1("first", "first");
         let x = input::<String>("x? ");
-        lift_io(|| thread::sleep(Duration::from_millis(300)));
+        lift(|| thread::sleep(Duration::from_millis(300)));
         option1("second", "second");
         let y = input::<String>("y? ");
         let n = input::<i32>("n? ");

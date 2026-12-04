@@ -218,7 +218,7 @@ pub fn throw<E: Any + Send + Sync + std::fmt::Debug>(e: E) -> ! {
 /// The first handler of `keep` and `keep_all`: prints what nobody has stopped
 pub(crate) fn print_unhandled() -> Trans<()> {
     on_exception(|e: SomeException| {
-        lift_io(move || {
+        lift(move || {
             println!("{:?}: {e}", thread::current().id());
         })
     })

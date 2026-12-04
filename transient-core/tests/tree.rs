@@ -27,7 +27,7 @@ fn ticks(every: u64) -> Trans<i32> {
 #[test]
 fn collect_gathers_the_results_of_all_the_threads() {
     let a = tdo! { abduce(); pure(1) };
-    let b = tdo! { abduce(); lift_io(|| { sleep(ms(20)); 2 }) };
+    let b = tdo! { abduce(); lift(|| { sleep(ms(20)); 2 }) };
     let t = tdo! { let v = collect(0, a | b); pure(sorted(v)) };
     // the rest of the program goes on only once, with the list
     assert_eq!(keep_all(t), [vec![1, 2]]);
@@ -62,7 +62,7 @@ fn kill_children_cancels_the_branches() {
     let t = tdo! {
         let h = thread_handle();
         let i = ticks(20);
-        lift_io(move || { if i == 3 { h.kill_children() }; i })
+        lift(move || { if i == 3 { h.kill_children() }; i })
     };
     assert_eq!(sorted(keep_all(t)), [0, 1, 2]);
 }
@@ -82,7 +82,7 @@ fn slow_tasks(log: Arc<Mutex<Vec<i32>>>, one: bool) -> Trans<()> {
     tdo! { [log]
         let i = events;
         async_(|| sleep(ms(70)));
-        lift_io(move || log.lock().unwrap().push(i))
+        lift(move || log.lock().unwrap().push(i))
     }
 }
 

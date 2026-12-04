@@ -190,3 +190,15 @@ fn strings_are_also_read_raw() {
     // what is written is always JSON
     assert_eq!(to_log(&"alice".to_string()), "\"alice\"");
 }
+
+/// `Loggable UTCTime` of the original: picoseconds since the epoch
+#[test]
+fn a_time_is_its_picoseconds_since_the_epoch() {
+    use std::time::{Duration, SystemTime, UNIX_EPOCH};
+    for (time, text) in [(UNIX_EPOCH + Duration::new(1, 500), "1000000500000"), (UNIX_EPOCH - Duration::new(2, 0), "-2000000000000")] {
+        let mut out = String::new();
+        transient_loggable::Loggable::serialize(&time, &mut out);
+        assert_eq!(out, text);
+        assert_eq!(<SystemTime as transient_loggable::Loggable>::deserialize(&mut out.as_str()), Some(time));
+    }
+}

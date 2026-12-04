@@ -99,6 +99,41 @@ where
     react_id(false, "", set_handler, response)
 }
 
+/// `await` of a future inside a computation: the rest of the computation goes on with its output.
+///
+/// `fut` makes the future (it is called each time the computation runs, so that every run has its own). The future runs on the
+/// runtime of Tokio and **no thread waits for it**; when it completes, the rest of the computation goes on in the Tokio worker
+/// that finished it, so it must not block (what blocks goes in `async_`).
+///
+/// While the future is pending the thread tree is held, so `keep`, `keep_all` and `collect` wait for it; once it has
+/// completed the listener is removed, so they can end. Awaits that run at the same time do not interfere: each has an
+/// identifier of its own, so `await_future(a) + await_future(b)` takes as long as the slower one.
+///
+/// ```ignore
+/// tdo! {
+///     let body = await_future(|| async { reqwest::get("https://example.com").await.unwrap().text().await.unwrap() });
+///     lift(move || println!("{body}"))
+/// }
+/// ```
+#[cfg(all(not(target_arch = "wasm32"), feature = "tokio-sched"))]
+pub fn await_future<A, F>(fut: impl Fn() -> F + Send + Sync + 'static) -> Trans<A>
+where
+    A: Clone + Send + Sync + 'static,
+    F: std::future::Future<Output = A> + Send + 'static,
+{
+    let fut = Arc::new(fut);
+    Trans::new(move |ctx| {
+        let (id, fut) = (format!("await {}", gen_new_id()), fut.clone());
+        tdo! {
+            [id, fut]
+            let x = react_id(true, &id, { let fut = fut.clone(); move |cb| sched::spawn_future({ let f = fut(); async move { cb(f.await) } }) }, || ());
+            del_listener(&id);
+            pure(x)
+        }
+        .run(ctx)
+    })
+}
+
 /// Removes the listener `id` (`delListener`): its node stops waiting and the tree can become quiet
 pub fn del_listener(id: &str) -> Trans<()> {
     let id = id.to_string();
@@ -155,7 +190,8 @@ pub(crate) fn parallel_socket<A: Send + 'static>(
     let stream = Arc::new(stream);
     Trans::new(move |ctx| {
         #[cfg(all(unix, not(target_arch = "wasm32"), feature = "tokio-sched"))]
-        if stream.plain_socket().is_some() {
+        if let Some(tcp) = stream.plain_socket() {
+            let _ = tcp.set_read_timeout(Some(crate::net::READ_TIMEOUT));
             if ctx.mode != Mode::Remote {
                 ctx.mode = Mode::Parallel;
             }
@@ -207,7 +243,8 @@ fn pump_read<A: Send + 'static>(
 /// Calls `io` once and hands the result to the continuation in a thread of its own. `false` when the stream has ended
 #[cfg(all(unix, not(target_arch = "wasm32"), feature = "tokio-sched"))]
 fn read_one<A: Send + 'static>(cont: &Ctx, io: &Arc<impl Fn() -> StreamData<A> + Send + Sync + 'static>) -> bool {
-    let (event, more) = match crate::sched::blocking(|| io()) {
+    // the socket has data (that is what the wait was for): `io` reads it, and the timeout of the socket bounds the rest of a message
+    let (event, more) = match io() {
         StreamData::More(x) => (Some(StreamData::More(x)), true),
         last @ StreamData::Last(_) => (Some(last), false),
         StreamData::Done => (None, false),

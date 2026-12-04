@@ -116,7 +116,7 @@ pub fn sync_collect<A: Send + 'static>(n: usize, time: Option<Duration>, x: Tran
         };
         first.run(ctx);
         // `collect` goes on in another thread when it ends; this one waits here for its list
-        rx.recv().ok().filter(|r| !r.is_empty())
+        sched::blocking(|| rx.recv()).ok().filter(|r| !r.is_empty())
     })
 }
 

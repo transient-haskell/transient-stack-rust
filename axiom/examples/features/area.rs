@@ -11,14 +11,9 @@ pub fn feature() -> Cloud<()> {
             .at_end_again(input_submit("send".to_string()).fire(BrowserEvent::OnClick).append_html(br())),
         ));
         let r = at_remote(cdo! {
-            local_io({
-                let c = c.clone();
-                move || println!("{c:?}")
-            });
-            local_io({
-                let c = c.clone();
-                move || c.chars().count() as i64
-            })
+            [c]
+            local(lift(move || println!("{c:?}")));
+            local(lift(move || c.chars().count() as i64))
         });
         local(render(raw_html(p(format!("got: {c} {r}")))));
         cempty::<()>()

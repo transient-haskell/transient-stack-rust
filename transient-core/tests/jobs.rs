@@ -17,7 +17,7 @@ fn run(prog: impl Fn(Arc<dyn Fn() -> Trans<()> + Send + Sync>) -> Cloud<()>) -> 
         let (table, seen) = (table.clone(), seen.clone());
         Arc::new(move || {
             let (table, seen) = (table.clone(), seen.clone());
-            lift_io(move || seen.lock().unwrap().push(table.jobs_for(&node()).len()))
+            lift(move || seen.lock().unwrap().push(table.jobs_for(&node()).len()))
         })
     };
     prog(observe).run(&mut ctx);
@@ -49,7 +49,7 @@ fn a_job_task_is_closed_when_its_computation_ends() {
             let _r = job_task(cdo! {
                 [observe]
                 on_all(observe());
-                local_io(|| 5i64)
+                local(lift(|| 5i64))
             });
             on_all(observe())
         }

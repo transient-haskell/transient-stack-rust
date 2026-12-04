@@ -77,7 +77,7 @@ pub fn msend(conn: &Connection, body: &str) {
             let mut s = s.lock().unwrap();
             s.write_all(format!("{}{}", body.len(), body).as_bytes()).expect("msend: connection broken");
         }
-        Some(ConnKind::Http(s)) => s.send(body),
+        Some(ConnKind::Http(s)) => s.send(conn.id, body),
         Some(ConnKind::WebSocket(s)) => ws::write_text(&mut *s.lock().unwrap(), body).expect("msend: connection broken"),
         Some(ConnKind::Web2Node(id)) => browser_send(id, body),
         Some(ConnKind::Self_) => {}
@@ -90,6 +90,22 @@ use crate::browser::send as browser_send;
 #[cfg(not(target_arch = "wasm32"))]
 fn browser_send(_: usize, _: &str) {
     unreachable!("a connection from the browser to its server exists only in the browser")
+}
+
+/// How long a read can wait for the rest of a message once the socket has data (`SO_RCVTIMEO`). Whoever sends half a message
+/// and stops loses the connection, and does not hold a worker for ever.
+pub(crate) const READ_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
+
+/// Runs a read that follows a wait on the socket: the data is there, so the read does not wait (and the timeout bounds the rest
+/// of the message). An encrypted stream is not watched and its reads can wait: they run where they can block.
+fn read_ready<A>(stream: &Stream, read: impl FnOnce() -> A) -> A {
+    match stream.plain_socket() {
+        Some(tcp) => {
+            let _ = tcp.set_read_timeout(Some(READ_TIMEOUT));
+            read()
+        }
+        None => crate::sched::blocking(read),
+    }
 }
 
 type Reader = Arc<Mutex<BufReader<Stream>>>;
@@ -303,7 +319,13 @@ pub fn listen(node: Node) -> Trans<()> {
     // listened only at the first address of that name would be unreachable for a client that tries the other one
     let listener = Arc::new(TcpListener::bind(("0.0.0.0", node.port)).unwrap_or_else(|e| panic!("resource busy: {node:?}: {e}")));
     println!("Connected to port: \"{}\"", node.port);
-    let accepted = wait_events(move || Arc::new(Mutex::new(Some(listener.accept().expect("accept").0))));
+    let accepted = wait_events(move || {
+        let stream = listener.accept().expect("accept").0;
+        // a response is sent in several small writes (headers, chunks, the last chunk): without this the ones that follow
+        // the first wait for its ACK, which a client that reuses the connection delays (40 ms)
+        let _ = stream.set_nodelay(true);
+        Arc::new(Mutex::new(Some(stream)))
+    });
     tdo! {
         let stream = accepted;
         when_readable(stream.clone());
@@ -324,10 +346,10 @@ fn serve_connection(stream: Arc<Mutex<Option<TcpStream>>>) -> Trans<()> {
     Trans::new(move |ctx| {
         // a client that does not complete the handshake only loses its own connection
         let tcp = stream.lock().unwrap().take()?;
-        let stream = crate::sched::blocking(|| Stream::accept(tcp)).ok()?;
+        let stream = if tls_on() { crate::sched::blocking(|| Stream::accept(tcp)) } else { Stream::accept(tcp) }.ok()?;
         let mut reader = BufReader::new(stream.try_clone().unwrap());
         let mut line = String::new();
-        crate::sched::blocking(|| reader.read_line(&mut line)).ok()?;
+        read_ready(&stream, || reader.read_line(&mut line)).ok()?;
         if !line.starts_with("CLOS") {
             return serve_http(ctx, stream, reader, line);
         }
@@ -345,7 +367,7 @@ fn serve_connection(stream: Arc<Mutex<Option<TcpStream>>>) -> Trans<()> {
         }
         loop {
             line.clear();
-            crate::sched::blocking(|| reader.read_line(&mut line)).ok()?;
+            read_ready(&stream, || reader.read_line(&mut line)).ok()?;
             match line.trim_end().split_once(": ") {
                 Some(("Host", h)) => host = h.into(),
                 Some(("Port", p)) => port = p.parse().expect("port"),
@@ -371,7 +393,7 @@ fn serve_connection(stream: Arc<Mutex<Option<TcpStream>>>) -> Trans<()> {
 /// Serves the requests of an HTTP client: each one goes on in its own thread (`parMany cutHTTPRequest`)
 fn serve_http(ctx: &mut Ctx, stream: Stream, mut reader: BufReader<Stream>, first_line: String) -> Option<()> {
     // the first request tells whether it is a browser that opens a WebSocket (`isWebSocketsReq`)
-    let first_request = crate::sched::blocking(|| read_request(&mut reader, Some(first_line)))?;
+    let first_request = read_ready(&stream, || read_request(&mut reader, Some(first_line)))?;
     if let Some(key) = ws::upgrade_key(&first_request.head) {
         return serve_websocket(ctx, stream, reader, key);
     }
@@ -385,10 +407,21 @@ fn serve_http(ctx: &mut Ctx, stream: Stream, mut reader: BufReader<Stream>, firs
         None => StreamData::Done,
     });
     let stream = Arc::new(HttpSock::new(stream));
-    tdo! {
+    // when the reader has ended (the client closed its side) and no request is left, the connection is closed
+    let closer = stream.clone();
+    let close_when_idle = on_finish_with(false, move |_| {
+        let closer = closer.clone();
+        lift(move || closer.shutdown())
+    });
+    let serve = tdo! {
         [stream]
-        let sd = requests;
+        let sd = requests.clone();
         serve_request(stream, sd)
+    };
+    tdo! {
+        [serve]
+        close_when_idle.clone();
+        serve
     }
     .run(ctx)
 }
@@ -462,6 +495,7 @@ fn handle_request(ctx: &mut Ctx, stream: Arc<HttpSock>, req: HttpRequest) {
         routed = route(&target, None);
     }
     let (clos_to, sess_to, clos_from, sess_from, rest) = routed;
+    let closing = head.version == "HTTP/1.0" || head.get("Connection").is_some_and(|c| c.eq_ignore_ascii_case("close"));
     let name = format!("httpnode-{}", sess_to.trim_start_matches('#').split('-').next_back().unwrap_or(""));
     let conn = Connection {
         id: gen_new_id(),
@@ -471,8 +505,17 @@ fn handle_request(ctx: &mut Ctx, stream: Arc<HttpSock>, req: HttpRequest) {
         calling: false,
         synchronous: false,
     };
+    let request = conn.id;
     ctx.set(conn);
     ctx.set(head);
-    stream.start_response();
+    stream.start_response(request, closing);
+    // the response is ended by the first output of the computation that responds, when no thread of it is running (see
+    // `minput`). A request that produces no output takes no charge of it: it is ended when no thread remains in the
+    // computation of the request
+    on_finish_with(false, move |_| {
+        let sock = stream.clone();
+        lift(move || sock.end_response(request, ResponseState::Unanswered))
+    })
+    .run(ctx);
     process_message(ctx, Wire { last: false, clos_to, sess_to, clos_from, sess_from, logs: vec![Fragment::text(rest)] });
 }

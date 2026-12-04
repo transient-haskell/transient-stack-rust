@@ -9,10 +9,10 @@ fn endpoint_resumes_with_a_message() {
     let o = out.clone();
     let prog = cdo! {
         [o]
-        let a = local(lift_io(|| 1i64));
+        let a = local(lift(|| 1i64));
         on_all(endpoint_here());
-        let b = local(lift_io(|| 20i64));
-        on_all(lift_io({ let o = o.clone(); move || o.lock().unwrap().push(a + b) }))
+        let b = local(lift(|| 20i64));
+        on_all(lift({ let o = o.clone(); move || o.lock().unwrap().push(a + b) }))
     };
     let mut ctx = Ctx::new();
     init_node_at(create_node("127.0.0.1", 1)).run(&mut ctx);

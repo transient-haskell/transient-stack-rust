@@ -25,14 +25,14 @@ fn a_chain_of_three_nodes() {
             let _t = track(s.clone());
             let r = run_at(n1.clone(), cdo! {
                 [n2, n3]
-                let a = local_io(|| "HELLO".to_string());
+                let a = local(lift(|| "HELLO".to_string()));
                 run_at(n2.clone(), cdo! {
                     [n3, a]
-                    let b = local_io({ let a = a.clone(); move || (a.clone(), "WORLD".to_string()) });
-                    run_at(n3.clone(), local_io({ let b = b.clone(); move || (b.clone(), "WORLD3".to_string()) }))
+                    let b = local(lift({ let a = a.clone(); move || (a.clone(), "WORLD".to_string()) }));
+                    run_at(n3.clone(), local(lift({ let b = b.clone(); move || (b.clone(), "WORLD3".to_string()) })))
                 })
             });
-            on_all(lift_io({ let out = out.clone(); move || out.lock().unwrap().push(r.clone()) }))
+            on_all(lift({ let out = out.clone(); move || out.lock().unwrap().push(r.clone()) }))
         }
     });
     let expected = (("HELLO".to_string(), "WORLD".to_string()), "WORLD3".to_string());
@@ -53,18 +53,18 @@ fn a_reentrant_chain_comes_back_to_the_first_node() {
             let _t = track(s.clone());
             let r = run_at(n1.clone(), cdo! {
                 [n1, n2]
-                let a = local_io(|| "HELLO".to_string());
+                let a = local(lift(|| "HELLO".to_string()));
                 run_at(n2.clone(), cdo! {
                     [n1, n2, a]
-                    let b = local_io({ let a = a.clone(); move || (a.clone(), "WORLD".to_string()) });
+                    let b = local(lift({ let a = a.clone(); move || (a.clone(), "WORLD".to_string()) }));
                     run_at(n1.clone(), cdo! {
                         [n2, b]
-                        let c = local_io({ let b = b.clone(); move || (b.clone(), "WORLD2".to_string()) });
+                        let c = local(lift({ let b = b.clone(); move || (b.clone(), "WORLD2".to_string()) }));
                         run_at(n2.clone(), cpure(c.clone()))
                     })
                 })
             });
-            on_all(lift_io({ let out = out.clone(); move || out.lock().unwrap().push(r.clone()) }))
+            on_all(lift({ let out = out.clone(); move || out.lock().unwrap().push(r.clone()) }))
         }
     });
     let expected = (("HELLO".to_string(), "WORLD".to_string()), "WORLD2".to_string());
@@ -79,7 +79,7 @@ fn five_sequential_calls_all_come_back() {
     let s = starts.clone();
     let out = run_in_four_nodes(9821, move |nodes, out| {
         let (n1, s) = (nodes[1].clone(), s.clone());
-        let call = |i: i64, n: Node| run_at(n, local_io(move || i * 2));
+        let call = |i: i64, n: Node| run_at(n, local(lift(move || i * 2)));
         cdo! {
             [n1, out, call, s]
             let _go = go();
@@ -89,7 +89,7 @@ fn five_sequential_calls_all_come_back() {
             let c = call(3, n1.clone());
             let d = call(4, n1.clone());
             let e = call(5, n1.clone());
-            on_all(lift_io({ let out = out.clone(); move || out.lock().unwrap().push(vec![a, b, c, d, e]) }))
+            on_all(lift({ let out = out.clone(); move || out.lock().unwrap().push(vec![a, b, c, d, e]) }))
         }
     });
     assert_eq!(wait_for(&out, 1), vec![vec![2, 4, 6, 8, 10]]);
@@ -107,8 +107,8 @@ fn a_single_run_at_in_collect_zero_answers() {
             [n1, out, s]
             let _go = go();
             let _t = track(s.clone());
-            let r = lift_cloud(|t| collect(0, t), run_at(n1.clone(), local_io(|| "ONE".to_string())));
-            on_all(lift_io({ let out = out.clone(); move || out.lock().unwrap().push(r.clone()) }))
+            let r = lift_cloud(|t| collect(0, t), run_at(n1.clone(), local(lift(|| "ONE".to_string()))));
+            on_all(lift({ let out = out.clone(); move || out.lock().unwrap().push(r.clone()) }))
         }
     });
     assert_eq!(wait_for(&out, 1), vec![vec!["ONE".to_string()]]);
@@ -123,8 +123,8 @@ fn a_single_run_at_in_collect_one_answers() {
         cdo! {
             [n1, out]
             let _go = go();
-            let r = lift_cloud(|t| collect(1, t), run_at(n1.clone(), local_io(|| "ONE".to_string())));
-            on_all(lift_io({ let out = out.clone(); move || out.lock().unwrap().push(r.clone()) }))
+            let r = lift_cloud(|t| collect(1, t), run_at(n1.clone(), local(lift(|| "ONE".to_string()))));
+            on_all(lift({ let out = out.clone(); move || out.lock().unwrap().push(r.clone()) }))
         }
     });
     assert_eq!(wait_for(&out, 1), vec![vec!["ONE".to_string()]]);
@@ -142,8 +142,8 @@ fn the_alternative_of_two_run_at_to_the_same_node_answers_both() {
             [n1, out, s]
             let _go = go();
             let _t = track(s.clone());
-            let r = lift_cloud(|t| collect(0, t), run_at(n1.clone(), local_io(|| "ALTER".to_string())) | run_at(n1.clone(), local_io(|| "NATIVE".to_string())));
-            on_all(lift_io({ let out = out.clone(); move || out.lock().unwrap().push(r.clone()) }))
+            let r = lift_cloud(|t| collect(0, t), run_at(n1.clone(), local(lift(|| "ALTER".to_string()))) | run_at(n1.clone(), local(lift(|| "NATIVE".to_string()))));
+            on_all(lift({ let out = out.clone(); move || out.lock().unwrap().push(r.clone()) }))
         }
     });
     let mut got = wait_for(&out, 1).pop().unwrap_or_default();

@@ -102,6 +102,22 @@ macro_rules! loggable_int {
 }
 loggable_int!(i8, i16, i32, i64, i128, isize, u8, u16, u32, u64, u128, usize);
 
+/// A time (`UTCTime`): picoseconds since the epoch as an integer, as the Haskell instance
+impl Loggable for std::time::SystemTime {
+    fn serialize(&self, out: &mut String) {
+        let since = match self.duration_since(std::time::UNIX_EPOCH) {
+            Ok(after) => after.as_nanos() as i128,
+            Err(before) => -(before.duration().as_nanos() as i128),
+        };
+        Loggable::serialize(&(since * 1000), out)
+    }
+    fn deserialize(input: &mut &str) -> Option<Self> {
+        let nanos = <i128 as Loggable>::deserialize(input)? / 1000;
+        let abs = std::time::Duration::new((nanos.unsigned_abs() / 1_000_000_000) as u64, (nanos.unsigned_abs() % 1_000_000_000) as u32);
+        if nanos < 0 { std::time::UNIX_EPOCH.checked_sub(abs) } else { std::time::UNIX_EPOCH.checked_add(abs) }
+    }
+}
+
 impl Loggable for () {
     fn serialize(&self, out: &mut String) {
         out.push('u');

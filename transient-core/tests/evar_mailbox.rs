@@ -16,7 +16,7 @@ type Log = Arc<Mutex<Vec<String>>>;
 
 fn say(log: &Log, s: impl Into<String>) -> Trans<()> {
     let (log, s) = (log.clone(), s.into());
-    lift_io(move || log.lock().unwrap().push(s.clone()))
+    lift(move || log.lock().unwrap().push(s.clone()))
 }
 
 fn lines(log: &Log) -> Vec<String> {
@@ -38,7 +38,7 @@ fn e1_the_doc_example_ends_with_last_write() {
     let t = tdo! { [log]
         let ev = new_evar::<String>();
         let r = read_evar(&ev) | tdo! {
-            lift_io({ let ev = ev.clone(); move || { ev.write("hello".into()); ev.last_write("world".into()) } });
+            lift({ let ev = ev.clone(); move || { ev.write("hello".into()); ev.last_write("world".into()) } });
             empty::<String>()
         };
         say(&log, r.clone())
@@ -53,7 +53,7 @@ fn e1b_without_last_write_the_reader_stays_alive() {
     let t = tdo! { [log]
         let ev = new_evar::<String>();
         let r = read_evar(&ev) | tdo! {
-            lift_io({ let ev = ev.clone(); move || { ev.write("hello".into()); ev.write("world".into()) } });
+            lift({ let ev = ev.clone(); move || { ev.write("hello".into()); ev.write("world".into()) } });
             empty::<String>()
         };
         say(&log, r.clone())
@@ -68,9 +68,9 @@ fn e2_readers_are_called_last_in_first_and_write_is_synchronous() {
     let a = tdo! { [log, ev] let r = read_evar(&ev); say(&log, format!("A {r}")) };
     let b = tdo! { [log, ev] let r = read_evar(&ev); say(&log, format!("B {r}")) };
     let c = tdo! { [log, ev]
-        lift_io({ let ev = ev.clone(); move || ev.write("x".to_string()) });
+        lift({ let ev = ev.clone(); move || ev.write("x".to_string()) });
         say(&log, "escrito");
-        lift_io({ let ev = ev.clone(); move || ev.clean() });
+        lift({ let ev = ev.clone(); move || ev.clean() });
         empty()
     };
     assert_eq!(ends(a | b | c), Some(2));
@@ -83,7 +83,7 @@ fn e3_read_evar1_reads_a_single_value() {
     let (log, ev) = (Log::default(), EVar::<i32>::new());
     let a = tdo! { [log, ev] let r = read_evar1(&ev); say(&log, format!("uno {r}")) };
     let b = tdo! { [log, ev]
-        lift_io({ let ev = ev.clone(); move || { ev.write(1); ev.write(2) } });
+        lift({ let ev = ev.clone(); move || { ev.write(1); ev.write(2) } });
         say(&log, "escritos");
         empty()
     };
@@ -96,7 +96,7 @@ fn e4_del_read_evar_inside_the_reader() {
     let (log, ev) = (Log::default(), EVar::<i32>::new());
     let a = tdo! { [log, ev] let r = read_evar(&ev); say(&log, format!("leido {r}")); del_read_evar(&ev) };
     let b = tdo! { [log, ev]
-        lift_io({ let ev = ev.clone(); move || { ev.write(1); ev.write(2) } });
+        lift({ let ev = ev.clone(); move || { ev.write(1); ev.write(2) } });
         say(&log, "escritos");
         empty()
     };
@@ -110,12 +110,12 @@ fn e5_a_reader_that_goes_on_in_its_own_thread_does_not_hold_the_writer() {
     let a = tdo! { [log, ev]
         let r = read_evar(&ev);
         abduce();
-        lift_io(|| sleep(ms(100)));
+        lift(|| sleep(ms(100)));
         say(&log, format!("lento {r}"));
         del_read_evar(&ev)
     };
     let b = tdo! { [log, ev]
-        lift_io({ let ev = ev.clone(); move || ev.write(1) });
+        lift({ let ev = ev.clone(); move || ev.write(1) });
         say(&log, "escrito");
         empty()
     };
@@ -134,9 +134,9 @@ fn m1_put_and_get_by_type_and_delete_mailbox() {
     let reader = tdo! { [log]
         let x = get_mailbox::<N1>();
         say(&log, format!("got {}", x.0));
-        if x.0 == 3 { lift_io(|| delete_mailbox::<N1>()) } else { pure(()) }
+        if x.0 == 3 { lift(|| delete_mailbox::<N1>()) } else { pure(()) }
     };
-    let writer = tdo! { lift_io(|| (1..=3).for_each(|i| put_mailbox(N1(i)))); empty() };
+    let writer = tdo! { lift(|| (1..=3).for_each(|i| put_mailbox(N1(i)))); empty() };
     assert_eq!(ends(reader | writer), Some(3));
     assert_eq!(lines(&log), ["got 1", "got 2", "got 3"]);
 }
@@ -149,12 +149,12 @@ struct M2Str(&'static str);
 #[test]
 fn m2_mailboxes_are_distinguished_by_type_and_by_key() {
     let log = Log::default();
-    let r1 = tdo! { [log] let x = get_mailbox::<M2Int>(); say(&log, format!("int {}", x.0)); lift_io(|| delete_mailbox::<M2Int>()) };
-    let r2 = tdo! { [log] let x = get_mailbox::<M2Str>(); say(&log, format!("string {}", x.0)); lift_io(|| delete_mailbox::<M2Str>()) };
-    let r3 = tdo! { [log] let x = get_mailbox_key::<&str, M2Int>("a"); say(&log, format!("clave a {}", x.0)); lift_io(|| delete_mailbox_key::<&str, M2Int>("a")) };
-    let r4 = tdo! { [log] let x = get_mailbox_key::<&str, M2Int>("b"); say(&log, format!("clave b {}", x.0)); lift_io(|| delete_mailbox_key::<&str, M2Int>("b")) };
+    let r1 = tdo! { [log] let x = get_mailbox::<M2Int>(); say(&log, format!("int {}", x.0)); lift(|| delete_mailbox::<M2Int>()) };
+    let r2 = tdo! { [log] let x = get_mailbox::<M2Str>(); say(&log, format!("string {}", x.0)); lift(|| delete_mailbox::<M2Str>()) };
+    let r3 = tdo! { [log] let x = get_mailbox_key::<&str, M2Int>("a"); say(&log, format!("clave a {}", x.0)); lift(|| delete_mailbox_key::<&str, M2Int>("a")) };
+    let r4 = tdo! { [log] let x = get_mailbox_key::<&str, M2Int>("b"); say(&log, format!("clave b {}", x.0)); lift(|| delete_mailbox_key::<&str, M2Int>("b")) };
     let w = tdo! {
-        lift_io(|| {
+        lift(|| {
             put_mailbox(M2Int(1));
             put_mailbox(M2Str("s"));
             put_mailbox_key("a", M2Int(10));
@@ -173,7 +173,7 @@ struct M3(i32);
 fn m3_last_put_mailbox_ends_the_readers() {
     let log = Log::default();
     let reader = tdo! { [log] let x = get_mailbox::<M3>(); say(&log, format!("got {}", x.0)) };
-    let writer = tdo! { lift_io(|| { put_mailbox(M3(1)); last_put_mailbox(M3(2)) }); empty() };
+    let writer = tdo! { lift(|| { put_mailbox(M3(1)); last_put_mailbox(M3(2)) }); empty() };
     assert_eq!(ends(reader | writer), Some(2));
     assert_eq!(lines(&log), ["got 1", "got 2"]);
 }
@@ -184,14 +184,14 @@ struct M4(i32);
 #[test]
 fn m4_a_put_without_readers_is_lost() {
     let log = Log::default();
-    let lost = tdo! { [log] lift_io(|| put_mailbox(M4(1))); say(&log, "put 1 sin lector"); empty() };
+    let lost = tdo! { [log] lift(|| put_mailbox(M4(1))); say(&log, "put 1 sin lector"); empty() };
     let reader = tdo! { [log]
-        lift_io(|| sleep(ms(50)));
+        lift(|| sleep(ms(50)));
         let x = get_mailbox::<M4>();
         say(&log, format!("got {}", x.0));
-        lift_io(|| delete_mailbox::<M4>())
+        lift(|| delete_mailbox::<M4>())
     };
-    let late = tdo! { lift_io(|| sleep(ms(100))); lift_io(|| put_mailbox(M4(2))); empty() };
+    let late = tdo! { lift(|| sleep(ms(100))); lift(|| put_mailbox(M4(2))); empty() };
     assert_eq!(ends(lost | reader | late), Some(1));
     assert_eq!(lines(&log), ["put 1 sin lector", "got 2"]);
 }
@@ -204,7 +204,7 @@ fn m5_two_readers_of_a_mailbox_are_called_last_in_first() {
     let log = Log::default();
     let a = tdo! { [log] let x = get_mailbox::<M5>(); say(&log, format!("A {}", x.0)) };
     let b = tdo! { [log] let x = get_mailbox::<M5>(); say(&log, format!("B {}", x.0)) };
-    let w = tdo! { lift_io(|| last_put_mailbox(M5(1))); empty() };
+    let w = tdo! { lift(|| last_put_mailbox(M5(1))); empty() };
     assert_eq!(ends(a | b | w), Some(2));
     assert_eq!(lines(&log), ["B 1", "A 1"]);
 }
@@ -215,8 +215,8 @@ struct M6(i32);
 #[test]
 fn m6_write_directly_to_the_evar_of_a_mailbox() {
     let log = Log::default();
-    let reader = tdo! { [log] let x = get_mailbox::<M6>(); say(&log, format!("got {}", x.0)); lift_io(|| delete_mailbox::<M6>()) };
-    let writer = tdo! { lift_io(|| get_evar_from_mailbox::<M6>().write(M6(5))); empty() };
+    let reader = tdo! { [log] let x = get_mailbox::<M6>(); say(&log, format!("got {}", x.0)); lift(|| delete_mailbox::<M6>()) };
+    let writer = tdo! { lift(|| get_evar_from_mailbox::<M6>().write(M6(5))); empty() };
     assert_eq!(ends(reader | writer), Some(1));
     assert_eq!(lines(&log), ["got 5"]);
 }
@@ -231,7 +231,7 @@ fn a_mailbox_can_be_written_from_an_external_thread() {
     let s = seen.clone();
     let t = tdo! { [s]
         let x = get_mailbox::<M7>();
-        lift_io(move || s.lock().unwrap().push(thread::current().id()));
+        lift(move || s.lock().unwrap().push(thread::current().id()));
         exit(x.0)
     };
     let external = thread::spawn(|| {
@@ -251,7 +251,7 @@ fn delete_this_mailbox_reader_leaves_the_other_readers() {
     let a = tdo! { [log] let x = get_mailbox::<M8>(); say(&log, format!("A {}", x.0)) };
     let b = tdo! { [log] let x = get_mailbox::<M8>(); say(&log, format!("B {}", x.0)); delete_this_mailbox_reader::<M8>() };
     let w = tdo! {
-        lift_io(|| { put_mailbox(M8(1)); put_mailbox(M8(2)); delete_mailbox::<M8>() });
+        lift(|| { put_mailbox(M8(1)); put_mailbox(M8(2)); delete_mailbox::<M8>() });
         empty()
     };
     assert_eq!(ends(a | b | w), Some(3));
@@ -262,7 +262,7 @@ fn delete_this_mailbox_reader_leaves_the_other_readers() {
 // ---- on_finish: the experiments of the original
 
 fn work(log: &Log, i: u64) -> Trans<()> {
-    tdo! { [log] abduce(); lift_io(move || sleep(ms(i * 20))); say(&log, format!("work {i}")) }
+    tdo! { [log] abduce(); lift(move || sleep(ms(i * 20))); say(&log, format!("work {i}")) }
 }
 
 #[test]
@@ -289,7 +289,7 @@ fn on_finish_runs_once_for_each_time_its_statement_is_executed() {
     let t = tdo! { [log]
         let i = events;
         on_finish({ let l = log.clone(); move |_| say(&l, format!("FINISH {i}")) });
-        lift_io(move || sleep(ms(i * 20)));
+        lift(move || sleep(ms(i * 20)));
         say(&log, format!("work {i}"))
     };
     keep_all(t);

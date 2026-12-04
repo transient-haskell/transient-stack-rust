@@ -24,6 +24,15 @@ pub(crate) fn spawn_after(delay: Duration, task: Task) {
     };
 }
 
+/// Runs a future on the runtime of Tokio (the one of the worker that calls, or the one of the scheduler)
+#[cfg(all(not(target_arch = "wasm32"), feature = "tokio-sched"))]
+pub(crate) fn spawn_future(f: impl std::future::Future<Output = ()> + Send + 'static) {
+    match tokio::runtime::Handle::try_current() {
+        Ok(handle) => handle.spawn(f),
+        Err(_) => tokio_runtime().spawn(f),
+    };
+}
+
 /// Runs `f`, which can block (the `io` of `async_`, `parallel`, `wait_events`), without holding a worker of Tokio: the runtime
 /// hands the worker's queue to another thread while `f` blocks. Outside a worker it is called as it is.
 #[cfg(all(not(target_arch = "wasm32"), feature = "tokio-sched"))]

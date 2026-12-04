@@ -6,7 +6,7 @@ use transient_core::*;
 fn slow(n: u64, ms: u64) -> Trans<u64> {
     tdo! {
         abduce();
-        lift_io(move || { sleep(Duration::from_millis(ms)); n })
+        lift(move || { sleep(Duration::from_millis(ms)); n })
     }
 }
 

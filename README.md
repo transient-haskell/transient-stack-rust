@@ -1,11 +1,11 @@
 # transient-stack-rust
 
-> **Reclaim the joy of programming with `transient-rs`: Express complex, distributed problems in seamless, understandable, high-level, cohesive code, with the speed of Rust, so you spend less time being dependento on LLMs to stitch together async boilerplate, and more time building actual solutions being productive and in control, without selling your soul to the gods of AI.**
+> **Reclaim the joy of programming with `transient-rs`: Express complex, distributed problems in seamless, understandable, high-level, cohesive code, with the speed of Rust, so you spend less time being dependent on LLMs to stitch together async boilerplate, and more time building actual solutions being productive and in control, without selling your soul to the gods of AI.**
 
 
 Composable computations that run in several threads and on several computer nodes, survive a restart, and run the same code on the server and in the browser.
 
-As a differnential characteristic, you can **prototype distributed and peer-to-peer systems quickly**: A node is a process that runs the program; it calls other nodes (`run_at`), asks all of them (`clustered`) and waits for the answers, and the same program runs in all of them. A network of cooperating nodes is a few lines, not a protocol.
+With this library You can **prototype distributed and peer-to-peer systems quickly**: A node is a process that runs the program; it calls other nodes (`run_at`), asks all of them (`clustered`) and waits for the answers, and the same program runs in all of them. A network of cooperating nodes is a few lines, not a protocol.
 
 ---
 
@@ -247,6 +247,25 @@ pub fn master() -> Cloud<()> {
 ```
 
 Each `option` looks for its own `--name` in the command line when it is executed, so the options can be in any order. The console and your features run concurrently, and they do not disturb each other.
+
+### Web Console: `minput` Endpoints in a Generic Browser Client
+
+`minput` turns a point of the computation into an HTTP endpoint: the response says what to call next (`req.requrl`, with a `$string` where the value goes), so a client does not need to know the program. The node serves `./static/index.html` of its working directory when it is called without a path, and the Transient stack has a generic client for that (`static/` of `transient-stack`: `index.html` and `handlers.js`). Run the node from a directory with it and open `http://<host>:<port>/` in the browser:
+
+```bash
+cargo run --example hello_web -- --start localhost:8080
+```
+
+The page starts at the endpoint `start` (`GET /start/S0/u`), shows each message, asks for the values and follows the links. That name is written in the generic client, not required by the node: the program needs a `minput` called `start` for this client to find where to begin. To list what other users or sessions have available, publish the endpoints under a key with `publish` and send them to the client with `published`, as `web_demo` does:
+
+```rust
+minput::<(), _>("guessgame", "play guessgame") | published("lock");   // shows the endpoints published under "lock"
+let guess = publish(true, "lock", minput::<i64, _>("enterguess", "guess the number"));  // and makes this one discoverable
+```
+
+The node serves the page and nothing more: it does not list the `minput`s by itself, the program decides what to publish. The same endpoints can be called from any HTTP client, without the page.
+
+> **Do not confuse it with the isomorphic option** (see [Isomorphic by Default](#isomorphic-by-default-one-program-for-server-and-browser)). Here the browser is only a generic client of REST endpoints: no Transient code runs in it. In the isomorphic option, `axiom` compiles Rust to wasm and runs Transient nodes in the browser itself, with UI widgets (text boxes, buttons, links, selects, DOM builders) composed with the same operators.
 
 ---
 

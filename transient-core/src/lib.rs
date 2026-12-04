@@ -37,6 +37,7 @@ mod browser;
 mod ws;
 mod ops;
 mod parse;
+mod patterns;
 mod react;
 mod save;
 mod sched;
@@ -65,6 +66,7 @@ pub use wormhole::*;
 pub use browser::*;
 pub use ops::*;
 pub use parse::*;
+pub use patterns::*;
 use parse::ParseContext;
 pub use transient_loggable::{dup_slash, from_log, loggable_json, to_log, undup_slash, Json, Loggable};
 pub use react::*;
@@ -152,12 +154,14 @@ impl Slots {
     fn start(self: &Arc<Self>, launch: impl FnOnce(SlotGuard) + Send + 'static) {
         #[cfg(not(target_arch = "wasm32"))]
         {
-            let mut free = self.free.lock().unwrap();
-            while *free == 0 {
-                free = self.cv.wait(free).unwrap();
-            }
-            *free -= 1;
-            drop(free);
+            // waits for a slot: the producer is held back until one is free. It is a wait, so it runs where it can block
+            sched::blocking(|| {
+                let mut free = self.free.lock().unwrap();
+                while *free == 0 {
+                    free = self.cv.wait(free).unwrap();
+                }
+                *free -= 1;
+            });
             launch(SlotGuard(Some(self.clone())));
         }
         #[cfg(target_arch = "wasm32")]
@@ -352,7 +356,7 @@ pub fn empty<A: Send + 'static>() -> Trans<A> {
 /// **It must not block.** The steps of a computation run on the workers of the scheduler, shared by all the tasks: an action
 /// that waits (a sleep, a blocking read, a lock held by another task) holds a worker and, with enough of them, stops the
 /// program. An action that blocks goes in `async_` (or in the `io` of `parallel` / `wait_events`), which runs it where it can wait.
-pub fn lift_io<A: Send + 'static>(f: impl Fn() -> A + Send + Sync + 'static) -> Trans<A> {
+pub fn lift<A: Send + 'static>(f: impl Fn() -> A + Send + Sync + 'static) -> Trans<A> {
     Trans::new(move |_| Some(f()))
 }
 
@@ -952,7 +956,7 @@ macro_rules! __do {
 ///   }
 ///
 ///   let t = tdo! {
-///       let token = lift_io(|| Token(21));
+///       let token = lift(|| Token(21));
 ///       spend(token)           // the last step: `token` is moved, not cloned
 ///   };
 ///   assert_eq!(t.run(&mut Ctx::new()), Some(42));
@@ -985,11 +989,11 @@ macro_rules! tdo {
 /// use transient_core::*;
 ///
 /// let program = cdo! {
-///     let a = local_io(|| 1i64);
-///     let b = local_io(|| 20i64);
+///     let a = local(lift(|| 1i64));
+///     let b = local(lift(|| 20i64));
 ///     cpure(a + b)
 /// };
-/// // a step that is not logged does not compile here: `lift_io(..)` is a `Trans`, not a `Cloud`
+/// // a step that is not logged does not compile here: `lift(..)` is a `Trans`, not a `Cloud`
 /// assert_eq!(program.run(&mut Ctx::new()), Some(21));
 /// ```
 #[macro_export]

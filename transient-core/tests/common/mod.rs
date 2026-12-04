@@ -156,6 +156,11 @@ pub fn get(port: u16, path: &str, cookie: Option<&str>, wait: u64) -> String {
 
 /// A request with a body (`POST`)
 pub fn request(port: u16, method: &str, path: &str, cookie: Option<&str>, body: &str, wait: u64) -> String {
+    request_until(port, method, path, cookie, body, wait, None)
+}
+
+/// Like `request`; with `end`, it stops reading some milliseconds after that text has arrived
+pub fn request_until(port: u16, method: &str, path: &str, cookie: Option<&str>, body: &str, wait: u64, end: Option<(&str, u64)>) -> String {
     // the node prints READY after a fixed delay: under load it may not be listening yet
     let mut s = (0..30).find_map(|_| TcpStream::connect(("127.0.0.1", port)).ok().or_else(|| { std::thread::sleep(Duration::from_millis(100)); None })).expect("the node listens");
     let cookie = cookie.map(|c| format!("Cookie: state={c}\r\n")).unwrap_or_default();
@@ -164,11 +169,17 @@ pub fn request(port: u16, method: &str, path: &str, cookie: Option<&str>, body: 
     s.set_read_timeout(Some(Duration::from_millis(100))).unwrap();
     let (mut out, t0) = (Vec::new(), Instant::now());
     let mut buf = [0u8; 4096];
-    while t0.elapsed() < Duration::from_millis(wait) {
+    let mut ended = None;
+    while t0.elapsed() < Duration::from_millis(wait) && ended.map_or(true, |t: Instant| Instant::now() < t) {
         match s.read(&mut buf) {
             Ok(0) => break,
             Ok(n) => out.extend_from_slice(&buf[..n]),
             Err(_) => {}
+        }
+        if let Some((end, more)) = end {
+            if ended.is_none() && String::from_utf8_lossy(&out).contains(end) {
+                ended = Some(Instant::now() + Duration::from_millis(more));
+            }
         }
     }
     String::from_utf8_lossy(&out).into_owned()

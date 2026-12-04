@@ -18,7 +18,7 @@ type Log = Arc<Mutex<Vec<String>>>;
 
 fn say(log: &Log, s: impl Into<String>) -> Trans<()> {
     let (log, s) = (log.clone(), s.into());
-    lift_io(move || log.lock().unwrap().push(s.clone()))
+    lift(move || log.lock().unwrap().push(s.clone()))
 }
 
 fn lines(log: &Log) -> Vec<String> {
@@ -31,7 +31,7 @@ fn boom(s: &str) -> Boom {
 
 /// Throws `e` as `throw`: a `panic` with the exception, without keeping the state
 fn thr<E: Clone + Send + Sync + std::fmt::Debug + 'static>(e: E) -> Trans<()> {
-    lift_io(move || throw(e.clone()))
+    lift(move || throw(e.clone()))
 }
 
 fn sorted(mut v: Vec<String>) -> Vec<String> {
@@ -122,7 +122,7 @@ fn x5_continue_resumes_forward_from_the_point_of_registration() {
     let (l, n) = (log.clone(), Arc::new(AtomicUsize::new(0)));
     let t = tdo! { [log, n]
         on_exception(move |_: Boom| tdo! { say(&l, "handler"); continue_() });
-        let k = lift_io(move || n.fetch_add(1, Ordering::SeqCst) + 1);
+        let k = lift(move || n.fetch_add(1, Ordering::SeqCst) + 1);
         say(&log, format!("k={k}"));
         if k == 1 { thr(boom("x")) } else { pure(()) };
         say(&log, "fin")
@@ -170,7 +170,7 @@ fn x6c_catcht_catches_it_also_when_it_is_not_the_first_statement() {
 fn x6f_catcht_catches_a_panic_too() {
     let log = Log::default();
     let t = tdo! { [log]
-        let r = catcht(tdo! { lift_io(|| -> () { panic!("pura") }); pure("no".to_string()) }, |e: Panic| pure(format!("recuperado {}", e.0)));
+        let r = catcht(tdo! { lift(|| -> () { panic!("pura") }); pure("no".to_string()) }, |e: Panic| pure(format!("recuperado {}", e.0)));
         say(&log, r.clone())
     };
     keep_all(t);
@@ -183,7 +183,7 @@ fn x6g_while_exception_repeats_until_it_works() {
     let n = Arc::new(AtomicUsize::new(0));
     let l = log.clone();
     let attempt = tdo! { [n]
-        let k = lift_io(move || n.fetch_add(1, Ordering::SeqCst) + 1);
+        let k = lift(move || n.fetch_add(1, Ordering::SeqCst) + 1);
         if k < 3 { thr(Boom(k.to_string())) } else { pure(()) };
         pure(k)
     };
@@ -257,7 +257,7 @@ fn x8_an_exception_in_a_thread_launched_after_the_handler_is_caught() {
     let t = tdo! {
         on_exception(move |e: Boom| say(&l, format!("caught {}", e.0)));
         abduce();
-        lift_io(|| sleep(Duration::from_millis(10)));
+        lift(|| sleep(Duration::from_millis(10)));
         thr(boom("en hilo"))
     };
     // in the original `keep'` did not end after this; here the tree becomes quiet
@@ -346,7 +346,7 @@ fn x15_a_panic_is_caught_as_panic() {
     let l = log.clone();
     let t = tdo! {
         on_exception(move |e: Panic| say(&l, format!("caught {}", e.0)));
-        lift_io(|| -> () { panic!("pura") })
+        lift(|| -> () { panic!("pura") })
     };
     keep_all(t);
     assert_eq!(lines(&log), ["caught pura"]);
@@ -368,7 +368,7 @@ fn x6h_catcht_catches_a_throw_after_abduce_inside_mx() {
 fn x6i_catcht_catches_a_panic_after_abduce_inside_mx() {
     let log = Log::default();
     let t = tdo! { [log]
-        let r = catcht(tdo! { abduce(); lift_io(|| -> () { panic!("pura") }); pure("no".to_string()) }, |e: Panic| pure(format!("recuperado {}", e.0)));
+        let r = catcht(tdo! { abduce(); lift(|| -> () { panic!("pura") }); pure("no".to_string()) }, |e: Panic| pure(format!("recuperado {}", e.0)));
         say(&log, r.clone())
     };
     keep_all(t);
@@ -379,7 +379,7 @@ fn x6i_catcht_catches_a_panic_after_abduce_inside_mx() {
 fn x6j_catcht_catches_a_throw_made_directly_in_the_body() {
     let log = Log::default();
     let t = tdo! { [log]
-        let r = catcht(tdo! { let x = lift_io(|| 1u32); thr(boom("directo")); pure(x.to_string()) }, |e: Boom| pure(format!("recuperado {}", e.0)));
+        let r = catcht(tdo! { let x = lift(|| 1u32); thr(boom("directo")); pure(x.to_string()) }, |e: Boom| pure(format!("recuperado {}", e.0)));
         say(&log, r.clone())
     };
     keep_all(t);

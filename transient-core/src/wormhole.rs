@@ -62,7 +62,15 @@ fn call_node<A: Send + 'static>(node: Node, comp: Trans<A>) -> Trans<A> {
                 ctx.del::<ClosToRespond>();
                 let c = mconnect(node.clone()).run(ctx)?;
                 *c.remote_node.lock().unwrap() = Some(node.clone());
+                let id = c.id;
                 ctx.set(Connection { synchronous: conn.synchronous, calling: true, ..c });
+                // a call inside a `collect` starts at the root of the called node, not at the closure where the previous call
+                // left the dialogue (successive calls outside of a collect do continue there: they share the stack of the called
+                // node). That closure can be gone by then: the finish of the previous call arrives when its thread ends, which is
+                // concurrent with the calls that follow it (the rounds of successive `collectc`)
+                if ctx.get::<PrevClos>().is_some_and(|p| p.is_collect) {
+                    set_last_closure_for_connection(id, CLOS0.to_string()).run(ctx);
+                }
                 let r = comp.run(ctx);
                 ctx.del::<ClosToRespond>();
                 r
@@ -84,15 +92,6 @@ pub fn teleport() -> Cloud<()> {
         [setup, entry]
         on_all(setup);
         let lc = on_all(entry);
-        on_all(Trans::new({
-            let (log, conn) = lc.clone();
-            move |ctx| {
-                if conn.calling && !log.recover {
-                    notify_called_node(ctx, &conn);
-                }
-                Some(())
-            }
-        }));
         // The arrival of the call in the called node: the thread that arrives does not go on, the computation goes on by the
         // message injected in the endpoint. The alternatives after the term of the call belong to the caller, so they must not
         // be executed here, except if the term is skipped by a "w/" in the log: then it is the alternative which has to run.
@@ -101,7 +100,8 @@ pub fn teleport() -> Cloud<()> {
             let (log, conn) = lc.clone();
             move |ctx| {
                 let (log, calling) = (log.clone(), conn.calling);
-                or(endpoint(None), Trans::new(move |ctx| {
+                let kill_order = if calling && !log.recover { notify_called_node(conn.clone()) } else { pure(()) };
+                or(endpoint_with(None, kill_order), Trans::new(move |ctx| {
                     let applicative = ctx.is_applicative;
                     let skipped = matches!(log.rest_log.first(), Some(Fragment::Text(s)) if s.starts_with("w/"));
                     if log.recover && !calling && !applicative && !skipped {
@@ -150,26 +150,25 @@ pub fn teleport() -> Cloud<()> {
     }
 }
 
-/// In the calling node, at the first visit of the endpoint of the call: when no threads are left under it (the caller does not
-/// wait for more answers: a `collect` that has enough), it orders the called node to kill what hangs from the endpoint of the
-/// arrival, which has the same name here and there (`notifyCalledNode`). The visits of an active endpoint do not have its
-/// listener in their scope, so only the first one, which owns it, gives the order
-fn notify_called_node(ctx: &mut Ctx, conn: &Connection) {
-    let prev = ctx.get::<PrevClos>().expect("teleport");
-    let sess = prev.new_session.clone().unwrap_or_else(|| get_sess_closure(&prev.prev).0);
-    let clos = ctx.log.hash.to_string();
-    if closures(ctx).read(&k_local_clos(&sess, &clos)).is_some_and(|c| c.evar.is_some()) {
-        return;
-    }
-    let (conn, wire) = (conn.clone(), Wire { last: true, clos_to: clos, sess_to: sess, clos_from: KILL_CLOSURE.into(), sess_from: get_sess_closure(CLOS0).0, logs: vec![] });
-    on_finish_with(false, move |_| {
-        let (conn, wire) = (conn.clone(), wire.clone());
-        Trans::new(move |_| {
-            msend(&conn, &encode(&wire));
-            Some(())
+/// In the calling node, at the visit that subscribes to the endpoint of the call: when no threads are left under it (the
+/// caller does not wait for more answers: a `collect` that has enough), it orders the called node to kill what hangs from
+/// the endpoint of the arrival, which has the same name here and there (`notifyCalledNode`). The other visits of an
+/// active endpoint do not have its listener in their scope, so only the one that owns it gives the order
+fn notify_called_node(conn: Connection) -> Trans<()> {
+    Trans::new(move |ctx| {
+        let prev = ctx.get::<PrevClos>().expect("teleport");
+        let sess = prev.new_session.clone().unwrap_or_else(|| get_sess_closure(&prev.prev).0);
+        let clos = ctx.log.hash.to_string();
+        let (conn, wire) = (conn.clone(), Wire { last: true, clos_to: clos, sess_to: sess, clos_from: KILL_CLOSURE.into(), sess_from: get_sess_closure(CLOS0).0, logs: vec![] });
+        on_finish_with(false, move |_| {
+            let (conn, wire) = (conn.clone(), wire.clone());
+            Trans::new(move |_| {
+                msend(&conn, &encode(&wire));
+                Some(())
+            })
         })
+        .run(ctx)
     })
-    .run(ctx);
 }
 
 /// In the called node: when no threads are left under this point, it tells the calling node that nothing more will arrive
@@ -223,7 +222,7 @@ fn send_and_leave(ctx: &mut Ctx, conn: &Connection, log: &Log) -> Option<()> {
         None => get_last_closure_for_connection(conn.id).run(ctx).unwrap_or_else(|| CLOS0.to_string()),
     };
     let prev = ctx.get::<PrevClos>().expect("teleport: no execution state").prev.clone();
-    let mut tosend = get_closure_log_from(&table, &prev, &remote_clos);
+    let mut tosend = log_to_send(ctx, &table, &prev, &remote_clos);
     // "e/" because the log was obtained before the `local`, which writes it
     tosend.push(Fragment::text("e/"));
     let (sess_remote, clos_remote) = get_sess_closure(&remote_clos);
@@ -271,16 +270,6 @@ pub fn at_remote_with<A: Loggable + Clone + Send + Sync + 'static>(compact: bool
 /// Opens a wormhole to `node` and runs `proc` there; the result returns to the calling node (`runAt`)
 pub fn run_at<A: Loggable + Clone + Send + Sync + 'static>(node: Node, proc: Cloud<A>) -> Cloud<A> {
     wormhole(node, at_remote(proc))
-}
-
-/// Runs `proc` in all the known nodes, this one included, and gives each result as soon as a node produces it (`clustered`,
-/// which is `foldNodes (<|>) empty`). The original only takes the nodes with the same services; here a node has none.
-pub fn clustered<A: Loggable + Clone + Send + Sync + 'static>(proc: Cloud<A>) -> Cloud<A> {
-    loggedc(cdo! {
-        [proc]
-        let nodes = local(get_nodes());
-        nodes.into_iter().rev().fold(cempty(), |rest, node| run_at(node, proc.clone()) | rest)
-    })
 }
 
 /// `callTo` is `runAt`

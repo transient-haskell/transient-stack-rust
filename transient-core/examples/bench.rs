@@ -85,14 +85,14 @@ fn main() {
     row("chain of Box<dyn Fn> (indirect call)", 8, dynchain, None);
 
     let t = tdo! {
-        let a = lift_io(|| black_box(1u64) + 1);
-        let b = lift_io(move || black_box(a) + 1);
-        let c = lift_io(move || black_box(b) + 1);
-        let d = lift_io(move || black_box(c) + 1);
-        let e = lift_io(move || black_box(d) + 1);
-        let f = lift_io(move || black_box(e) + 1);
-        let g = lift_io(move || black_box(f) + 1);
-        lift_io(move || black_box(g) + 1)
+        let a = lift(|| black_box(1u64) + 1);
+        let b = lift(move || black_box(a) + 1);
+        let c = lift(move || black_box(b) + 1);
+        let d = lift(move || black_box(c) + 1);
+        let e = lift(move || black_box(d) + 1);
+        let f = lift(move || black_box(e) + 1);
+        let g = lift(move || black_box(f) + 1);
+        lift(move || black_box(g) + 1)
     };
     let mut ctx = Ctx::new();
     let chain = measure(500_000, || {
@@ -101,7 +101,7 @@ fn main() {
     row("tdo! of 8 steps (Trans, run only)", 8, chain, None);
 
     // ------------------------------------------------------------------------------------------------
-    section("2. one step: pure / lift_io / bind / map");
+    section("2. one step: pure / lift / bind / map");
     let p = pure(1u64);
     let mut ctx = Ctx::new();
     row("pure(1).run", 1, measure(2_000_000, || { black_box(p.run(&mut ctx)); }), None);
@@ -126,14 +126,14 @@ fn main() {
         std::thread::spawn(|| black_box(1u64)).join().unwrap();
     });
     row("std::thread::spawn + join", 1, spawn_join, None);
-    let t0 = threads(0, tdo! { abduce(); lift_io(|| black_box(1u64)) });
+    let t0 = threads(0, tdo! { abduce(); lift(|| black_box(1u64)) });
     let mut ctx0 = Ctx::new();
     row("threads(0): abduce in the same thread (no thread)", 1, measure(300_000, || { black_box(t0.run(&mut ctx0)); }), None);
-    let t1 = tdo! { abduce(); lift_io(|| black_box(1u64)) };
+    let t1 = tdo! { abduce(); lift(|| black_box(1u64)) };
     let abd = measure(20_000, || {
         black_box(keep_all(t1.clone()));
     });
-    row("keep_all(abduce >> lift_io): one thread + tree + wait", 1, abd, Some(spawn_join.0));
+    row("keep_all(abduce >> lift): one thread + tree + wait", 1, abd, Some(spawn_join.0));
 
     // ------------------------------------------------------------------------------------------------
     section("5. fixed cost of keep_all without threads");
@@ -157,7 +157,7 @@ fn main() {
             0,
             tdo! {
                 let i = parallel(move || if n.fetch_add(1, Ordering::Relaxed) < events { StreamData::More(1u64) } else { StreamData::Done });
-                lift_io(move || match i { StreamData::More(v) => black_box(v), _ => 0 })
+                lift(move || match i { StreamData::More(v) => black_box(v), _ => 0 })
             },
         );
         black_box(keep_all(t));
@@ -174,7 +174,7 @@ fn main() {
         let n = AtomicU64::new(0);
         let t = tdo! {
             let i = parallel(move || if n.fetch_add(1, Ordering::Relaxed) < events { StreamData::More(1u64) } else { StreamData::Done });
-            lift_io(move || match i { StreamData::More(v) => black_box(v), _ => 0 })
+            lift(move || match i { StreamData::More(v) => black_box(v), _ => 0 })
         };
         black_box(keep_all(t));
     });
@@ -186,7 +186,7 @@ fn main() {
     let ev = EVar::<u64>::new();
     let hits = std::sync::Arc::new(AtomicU64::new(0));
     let h2 = hits.clone();
-    let reader = tdo! { [h2] let v = read_evar(&ev); lift_io(move || { h2.fetch_add(v, Ordering::Relaxed); }) };
+    let reader = tdo! { [h2] let v = read_evar(&ev); lift(move || { h2.fetch_add(v, Ordering::Relaxed); }) };
     let mut ctxr = Ctx::new();
     reader.run(&mut ctxr);
     row("EVar::write with 1 reader (inline continuation)", 1, measure(200_000, || ev.write(black_box(1))), None);

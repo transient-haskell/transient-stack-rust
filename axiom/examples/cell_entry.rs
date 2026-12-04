@@ -10,7 +10,7 @@ fn page() -> Trans<()> {
     tdo! {
         [entry]
         let sent = render(entry.mk(Some("write here".to_string())).fire(BrowserEvent::OnChange));
-        lift_io({ let entry = entry.clone(); move || entry.set(String::new()) });
+        lift({ let entry = entry.clone(); move || entry.set(String::new()) });
         render(raw_html(p(format!("sent: {sent}"))));
         empty()
     }

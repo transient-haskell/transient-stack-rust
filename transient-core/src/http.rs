@@ -179,19 +179,44 @@ pub(crate) fn serve_page(stream: &HttpSock, path: &str) {
     stream.shutdown();
 }
 
-/// Writes a chunk of a chunked response (`toHex l <> "\r\n" <> tosend <> "\r\n"`)
+/// A chunk of the response with one JSON value (`jsonChunk`). The value ends with a line feed: a client that reads the
+/// response as a stream (the browser does) does not see where a chunk ends, so two numbers sent one after the other would
+/// be read as one.
 pub(crate) fn chunk(body: &str) -> String {
-    format!("{:X}\r\n{body}\r\n", body.len())
+    format!("{:X}\r\n{body}\n\r\n", body.len() + 1)
 }
 
 /// What is sent when a request is routed to its continuation point: the response is chunked JSON. The headers are left
 /// open, without the blank line that ends them, so that the cookies that the program sets go inside them (`HttpSock`).
 pub(crate) const RESPONSE_HEAD: &str = "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nTransfer-Encoding: chunked\r\n";
 
-/// The socket of an HTTP client, and whether the headers of the response are still open
+/// Who ends an open response (`ResponseState`)
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ResponseState {
+    /// nothing has been sent: it is ended when no thread remains in the computation of the request
+    Unanswered,
+    /// when the computation that responds has no running thread
+    Answering,
+    /// when its stream finishes (`mstream`)
+    Streaming,
+}
+
+/// The response that is open in a connection
+struct Response {
+    /// the identifier of the `Connection` of its request
+    request: usize,
+    state: ResponseState,
+    /// the headers are not ended yet: the cookies still fit in them
+    head_open: bool,
+    /// the client asked to close the connection after the response (`Connection: close`, HTTP/1.0)
+    close: bool,
+}
+
+/// The socket of an HTTP client and the response that is open in it, if any
 pub struct HttpSock {
     stream: Mutex<Stream>,
-    head_open: std::sync::atomic::AtomicBool,
+    /// it is held while writing, so that nothing is written after the end of a response
+    response: Mutex<Option<Response>>,
 }
 
 impl std::fmt::Debug for HttpSock {
@@ -202,7 +227,7 @@ impl std::fmt::Debug for HttpSock {
 
 impl HttpSock {
     pub(crate) fn new(stream: Stream) -> HttpSock {
-        HttpSock { stream: Mutex::new(stream), head_open: false.into() }
+        HttpSock { stream: Mutex::new(stream), response: Mutex::new(None) }
     }
 
     /// Writes bytes as they are
@@ -210,28 +235,60 @@ impl HttpSock {
         let _ = self.stream.lock().unwrap().write_all(bytes);
     }
 
-    /// Sends the start of a response and leaves its headers open
-    pub(crate) fn start_response(&self) {
+    /// Sends the start of the response of a request and leaves its headers open
+    pub(crate) fn start_response(&self, request: usize, close: bool) {
+        let mut response = self.response.lock().unwrap();
         self.write(RESPONSE_HEAD.as_bytes());
-        self.head_open.store(true, std::sync::atomic::Ordering::SeqCst);
+        *response = Some(Response { request, state: ResponseState::Unanswered, head_open: true, close });
+    }
+
+    /// Whether the response of that request is still open
+    pub(crate) fn is_open(&self, request: usize) -> bool {
+        self.response.lock().unwrap().as_ref().is_some_and(|r| r.request == request)
+    }
+
+    /// Changes who ends the response: only an unanswered one becomes `Answering`; any one can become a stream
+    pub(crate) fn take_charge(&self, request: usize, state: ResponseState) {
+        if let Some(r) = self.response.lock().unwrap().as_mut() {
+            if r.request == request && (state == ResponseState::Streaming || r.state == ResponseState::Unanswered) {
+                r.state = state;
+            }
+        }
+    }
+
+    /// Ends the response of that request, if it is open and in that state: the headers, if they are still open, and the
+    /// last chunk (`endResponse`). The connection stays open for the next request, unless the client asked to close it.
+    pub(crate) fn end_response(&self, request: usize, state: ResponseState) {
+        let mut response = self.response.lock().unwrap();
+        if let Some(r) = response.take_if(|r| r.request == request && r.state == state) {
+            self.write(if r.head_open { b"\r\n0\r\n\r\n" } else { b"0\r\n\r\n" });
+            if r.close {
+                self.shutdown();
+            }
+        }
     }
 
     pub(crate) fn shutdown(&self) {
         let _ = self.stream.lock().unwrap().shutdown(std::net::Shutdown::Both);
     }
 
-    /// Ends the headers of the response (the blank line) if they are open
-    pub fn close_headers(&self) {
-        if self.head_open.swap(false, std::sync::atomic::Ordering::SeqCst) {
+    /// Ends the headers of the response of that request (the blank line) if they are open
+    pub(crate) fn close_headers(&self, request: usize) {
+        let mut response = self.response.lock().unwrap();
+        if response.as_mut().is_some_and(|r| r.request == request && std::mem::take(&mut r.head_open)) {
             self.write(b"\r\n");
         }
     }
 
-    /// Sends data of the response: the first thing that is not a header ends the headers (`msend` of an `HTTP2Node`)
-    pub(crate) fn send(&self, bytes: &str) {
-        if !bytes.starts_with("Set-Cookie:") {
-            self.close_headers();
+    /// Sends data of the response of a request: the first thing that is not a header ends the headers (`msend` of an
+    /// `HTTP2Node`). What comes after the end of the response is dropped: it would be taken as part of the next one.
+    pub(crate) fn send(&self, request: usize, bytes: &str) {
+        let mut response = self.response.lock().unwrap();
+        if let Some(r) = response.as_mut().filter(|r| r.request == request) {
+            if !bytes.starts_with("Set-Cookie:") && std::mem::take(&mut r.head_open) {
+                self.write(b"\r\n");
+            }
+            self.write(bytes.as_bytes());
         }
-        self.write(bytes.as_bytes());
     }
 }

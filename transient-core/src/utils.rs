@@ -79,7 +79,7 @@ fn list_nodes<A: Send + 'static>() -> Cloud<A> {
     local(tdo! {
         option("nodes", "list nodes");
         let nodes = get_nodes();
-        lift_io(move || {
+        lift(move || {
             println!("list of nodes known in this node:");
             nodes.iter().enumerate().for_each(|(i, n)| println!("{i}\t{n:?}"));
         })
@@ -96,7 +96,7 @@ fn add_new<A: Send + 'static>() -> Cloud<A> {
         local(tdo! {
             [host]
             add_nodes(vec![create_node(&host, port)]);
-            lift_io(move || {
+            lift(move || {
                 println!("Added node: {host}:{port}");
                 if connectit == 'y' {
                     println!("(connecting to exchange the lists of nodes is not supported: the node is added only)");
@@ -185,6 +185,12 @@ pub fn init_node_def<A: Loggable + Send + Sync + 'static>(host: &str, port: u16,
 
 fn start_node<A: Loggable + Send + Sync + 'static>(node: Node, app: Cloud<A>) -> Trans<A> {
     println!("(\"trying port\",(\"{}\",{},[]))", node.host, node.port);
+    // the jobs left by a previous run are resumed by the node itself: there is one `run_jobs` per node, and it comes first
+    let app = cdo! {
+        [app]
+        run_jobs();
+        app
+    };
     init_web_app_in_with(std::path::Path::new(".tcachedata"), SyncPolicy::from_env(), node, app)
 }
 
@@ -198,7 +204,7 @@ pub fn is_browser_instance() -> bool {
 pub fn on_browser<A: Loggable + Clone + Send + Sync + 'static>(x: Cloud<A>) -> Cloud<A> {
     cdo! {
         [x]
-        let browser = local_io(is_browser_instance);
+        let browser = local(lift(is_browser_instance));
         if browser { x.clone() } else { cempty() }
     }
 }
@@ -207,7 +213,7 @@ pub fn on_browser<A: Loggable + Clone + Send + Sync + 'static>(x: Cloud<A>) -> C
 pub fn on_server<A: Loggable + Clone + Send + Sync + 'static>(x: Cloud<A>) -> Cloud<A> {
     cdo! {
         [x]
-        let browser = local_io(is_browser_instance);
+        let browser = local(lift(is_browser_instance));
         if browser { cempty() } else { x.clone() }
     }
 }

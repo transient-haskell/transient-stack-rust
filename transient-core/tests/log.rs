@@ -7,7 +7,7 @@ use transient_core::*;
 fn prog(count: Arc<AtomicUsize>) -> Trans<i64> {
     let step = move |n: i64| {
         let c = count.clone();
-        logged(lift_io(move || {
+        logged(lift(move || {
             c.fetch_add(1, Ordering::SeqCst);
             n
         }))
@@ -70,16 +70,16 @@ fn cloud_replays_like_trans() {
     let c = count.clone();
     let step = move |n: i64| {
         let c = c.clone();
-        local_io(move || {
+        local(lift(move || {
             c.fetch_add(1, Ordering::SeqCst);
             n
-        })
+        }))
     };
     let prog = cdo! {
         [step]
         let a = step(1);
         let b = step(20);
-        let _ = on_all(lift_io(|| ()));
+        let _ = on_all(lift(|| ()));
         cpure(a + b)
     };
     let mut ctx = Ctx::new();

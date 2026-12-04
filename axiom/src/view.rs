@@ -53,7 +53,7 @@ static NEXT_ID: AtomicUsize = AtomicUsize::new(0);
 pub fn new_elem_id() -> Trans<String> {
     tdo! {
         let n = gen_id();
-        lift_io(move || {
+        lift(move || {
             NEXT_ID.fetch_max(n + 1, Ordering::SeqCst);
             format!("n{n}")
         })

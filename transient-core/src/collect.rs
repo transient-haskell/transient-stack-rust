@@ -22,13 +22,22 @@ pub fn collect_for<A: Send + 'static>(n: usize, time: Option<Duration>, t: Trans
         // groups the threads of the gathered computation; it runs no thread of its own
         let scope = TNode::child(&ctx.node, false);
 
-        // ends the `collect` only once: cancels what is left and goes on, in a thread that hangs from the node
-        // of the caller, with the list of results
+        // ends the `collect` only once: cancels what is left and goes on with the list of results, hanging from the node of
+        // the caller but in the thread that ends it, as the original (so what that thread was doing, like answering a
+        // request, includes what follows)
         let finish: Arc<dyn Fn() + Send + Sync> = {
             // the rest goes on as a term that has ended: the hash advances with `HASH_TERM`, so the endpoints that follow get
             // the same names whatever the threads that gathered the results did
             let mut rest = ctx.clone();
             rest.log.hash = hash_step(rest.log.hash, HASH_TERM);
+            rest.mode = Mode::Parallel;
+            // a collection that started in a replay (after a restart) ends in new execution: what is left of the log was for the
+            // computations that it gathered, not for what follows it
+            if rest.log.recover {
+                rest.log.recover = false;
+                rest.log.rest_log.clear();
+                rest.parse = ParseContext::default();
+            }
             let (results, done, scope) = (results.clone(), done.clone(), scope.clone());
             Arc::new(move || {
                 if done.swap(true, Ordering::SeqCst) {
@@ -36,7 +45,7 @@ pub fn collect_for<A: Send + 'static>(n: usize, time: Option<Duration>, t: Trans
                 }
                 scope.kill_children();
                 let r = std::mem::take(&mut *results.lock().unwrap());
-                detach(&mut rest.clone(), Box::new(r));
+                react::run_callback(&rest, r);
             })
         };
         let f = finish.clone();
@@ -70,12 +79,10 @@ pub fn collect_for<A: Send + 'static>(n: usize, time: Option<Duration>, t: Trans
             let (mut timer, finish) = (c.clone(), finish.clone());
             timer.fcomp = Cons::nil().push(erase(Arc::new(move |_: ()| {
                 let finish = finish.clone();
-                lift_io(move || {
-                    thread::sleep(time);
-                    finish();
-                })
+                lift(move || finish())
             })));
-            detach(&mut timer, Box::new(()));
+            // the timer starts after `time`, with no thread waiting for it
+            detach_after(&mut timer, Box::new(()), time);
         }
         detach(&mut c, Box::new(()));
         None

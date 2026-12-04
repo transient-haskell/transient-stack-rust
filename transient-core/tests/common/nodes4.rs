@@ -55,7 +55,7 @@ pub fn track(starts: Starts) -> Cloud<()> {
     cdo! {
         [starts]
         let me = on_all(get_my_node());
-        on_all(tdo! { [starts, me] let h = thread_handle(); lift_io({ let (starts, me) = (starts.clone(), me.clone()); move || starts.lock().unwrap().push((me.port, h.clone())) }) })
+        on_all(tdo! { [starts, me] let h = thread_handle(); lift({ let (starts, me) = (starts.clone(), me.clone()); move || starts.lock().unwrap().push((me.port, h.clone())) }) })
     }
 }
 

@@ -14,10 +14,10 @@ pub fn feature() -> Cloud<()> {
         local(render(wlink("go".to_string(), h1("hello fibonacci numbers"))));
         let r = at_remote(cdo! {
             let r = local(threads(1, choose(fibs(10))));
-            local_io(move || {
+            local(lift(move || {
                 println!("{r}");
                 std::thread::sleep(Duration::from_secs(1));
-            });
+            }));
             cpure(r)
         });
         local(render(raw_html(h2(r))))

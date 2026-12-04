@@ -13,19 +13,18 @@ use transient_core::*;
 
 pub fn order() -> Cloud<()> {
     cdo! {
-        run_jobs();
         local(option("go", "place an order"));
-        let charged = local_io(|| {
+        let charged = local(lift(|| {
             println!("1. card charged");
             42i64
-        });
+        }));
         job();
-        local_io(|| {
+        local(lift(|| {
             println!("2. shipping (kill me now)");
             std::thread::sleep(Duration::from_secs(10));
             0i64
-        });
-        local_io(move || println!("3. done: {charged} charged exactly once"))
+        }));
+        local(lift(move || println!("3. done: {charged} charged exactly once")))
     }
 }
 
