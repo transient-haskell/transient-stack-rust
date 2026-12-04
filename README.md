@@ -1,6 +1,6 @@
 # transient-stack-rust
 
-> **Reclaim the joy of programming with `transient-rs`: Express complex, distributed problems in seamless, understandable, high-level, cohesive code, with the speed of Rust, so you spend less time being dependento on LLMs to stitch together async boilerplate, and more time building actual solutions being productive without selling your soul to the gods of AI.**
+> **Reclaim the joy of programming with `transient-rs`: Express complex, distributed problems in seamless, understandable, high-level, cohesive code, with the speed of Rust, so you spend less time being dependento on LLMs to stitch together async boilerplate, and more time building actual solutions being productive and in control, without selling your soul to the gods of AI.**
 
 
 Composable computations that run in several threads and on several computer nodes, survive a restart, and run the same code on the server and in the browser.
@@ -57,7 +57,7 @@ This is the semantics of a spreadsheet cell: the formula recalculates when any i
 
 ```rust
 fn stock(item: &'static str) -> Cloud<i64> {
-    local_io(move || if item == "bolts" { 40 } else { 2 })
+    local(lift(move || if item == "bolts" { 40 } else { 2 }))
 }
 
 fn total(a: Node, b: Node) -> Cloud<i64> {
@@ -68,6 +68,16 @@ fn total(a: Node, b: Node) -> Cloud<i64> {
 ```
 
 To change the architecture, change the definition of a term (`run_at(a, ...)` for `abduce()`, a node for another one), **not the formula**. This is how a map-reduce, a quorum of answers, or a distributed query are written.
+
+### A `Future` from another crate is one more term
+
+`await_future(|| fut)` turns a future into a computation: it runs on Tokio, no thread waits for it, and the rest of the computation goes on with its output. It composes like any other term.
+
+```rust
+let total = keep_all(await_future(|| fetch_price("a")) + await_future(|| fetch_price("b")));  // both at once
+```
+
+A future that blocks inside (a synchronous call in an `async` block) holds a Tokio worker; such calls go in `async_`.
 
 ---
 
@@ -82,17 +92,17 @@ pub fn order() -> Cloud<()> {
     cdo! {
         run_jobs();
         local(option("go", "place an order"));
-        let charged = local_io(|| {
+        let charged = local(lift(|| {
             println!("1. card charged");
             42i64
-        });
+        }));
         job();                                        // checkpoint
-        local_io(|| {
+        local(lift(|| {
             println!("2. shipping (kill me now)");
             std::thread::sleep(Duration::from_secs(10));
             0i64
-        });
-        local_io(move || println!("3. done: {charged} charged exactly once"))
+        }));
+        local(lift(move || println!("3. done: {charged} charged exactly once")))
     }
 }
 ```
@@ -133,7 +143,7 @@ fn distrib_stream() -> Cloud<()> {
     cdo! {
         local(option("fire", "fire"));
         let r = clustered(local(choose(vec!["hello world".to_string(); 10])));
-        local_io(move || println!("{r}"))
+        local(lift(move || println!("{r}")))
     }
 }
 
@@ -159,10 +169,10 @@ pub fn feature() -> Cloud<()> {
         local(render(wlink("go".to_string(), h1("hello fibonacci numbers"))));
         let r = at_remote(cdo! {
             let r = local(threads(1, choose(fibs(10))));
-            local_io(move || {
+            local(lift(move || {
                 println!("{r}");
                 std::thread::sleep(Duration::from_secs(1));
-            });
+            }));
             cpure(r)
         });
         local(render(raw_html(h2(r))))
@@ -214,7 +224,7 @@ fn my_feature() -> Cloud<()> {
         // This input waits for the user to type something
         let value = local(input("Enter a value: "));
         
-        local_io(move || println!("You entered: {value}"));
+        local(lift(move || println!("You entered: {value}")));
     }
 }
 
@@ -242,14 +252,12 @@ Each `option` looks for its own `--name` in the command line when it is executed
 
 ## When NOT to Use This
 
-Be honest about this — it builds more trust than any sales pitch.
 
 - You need the absolute maximum throughput on a stateless HTTP proxy or a pure I/O fan-out. Use Tokio / hyper directly.
 - Your system is 100% stateless and has no need for resumption after a crash.
 - Your team refuses to use `tdo!` / `cdo!` macros and insists on the explicit verbosity of `Future`s.
 - You need exactly-once delivery guarantees across untrusted nodes. The contract is at-least-once; effects that must not repeat have to be idempotent.
-- You need automatic service discovery, NAT traversal, or consensus. Those are written **on top** of Transient, not inside it.
-- You need to `await` a `Future` from another crate inside a step. The way is `async_(|| runtime.block_on(f))`, which holds a thread while it waits. Libraries with a synchronous interface (`ureq`, `rusqlite`) fit better than `reqwest` or `sqlx`.
+
 
 ---
 

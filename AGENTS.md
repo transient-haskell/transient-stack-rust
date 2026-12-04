@@ -48,6 +48,13 @@ let sum  = keep_all(slow(1, 30) + slow(2, 10) + slow(3, 20)); // [6], ~50 ms
 let race = keep_all(slow(1, 30) | slow(2, 10));                // [2, 1]
 ```
 
+A `Future` from another crate is one more term: `await_future(|| fut)` runs it
+on Tokio without a thread waiting for it, and the rest of the computation goes
+on with its output. It composes like any other term
+(`await_future(|| a()) + await_future(|| b())` runs both at once). A future that
+blocks inside (a synchronous call in an `async` block) holds a Tokio worker;
+such calls go in `async_`.
+
 ### 2.2. Additive modularity
 
 A feature is a function that returns `Cloud<()>`. Adding it to a node is one
@@ -102,17 +109,17 @@ pub fn order() -> Cloud<()> {
     cdo! {
         run_jobs();
         local(option("go", "place an order"));
-        let charged = local_io(|| {
+        let charged = local(lift(|| {
             println!("1. card charged");
             42i64
-        });
+        }));
         job();                                        // checkpoint
-        local_io(|| {
+        local(lift(|| {
             println!("2. shipping (kill me now)");
             std::thread::sleep(Duration::from_secs(10));
             0i64
-        });
-        local_io(move || println!("3. done: {charged} charged exactly once"))
+        }));
+        local(lift(move || println!("3. done: {charged} charged exactly once")))
     }
 }
 ```
@@ -145,7 +152,7 @@ fn distrib_stream() -> Cloud<()> {
     cdo! {
         local(option("fire", "fire"));
         let r = clustered(local(choose(vec!["hello world".to_string(); 10])));
-        local_io(move || println!("{r}"))
+        local(lift(move || println!("{r}")))
     }
 }
 ```
@@ -212,7 +219,7 @@ disappeared; that is exactly what allows composing independent features with
 
 ```rust
 fn stock(item: &'static str) -> Cloud<i64> {
-    local_io(move || if item == "bolts" { 40 } else { 2 })
+    local(lift(move || if item == "bolts" { 40 } else { 2 }))
 }
 
 fn total(a: Node, b: Node) -> Cloud<i64> {
@@ -242,10 +249,6 @@ Be honest about this. It builds more trust than any sales pitch.
   idempotent.
 - You need automatic service discovery, NAT traversal, or consensus. Those
   are written **on top** of Transient, not inside it.
-- You need to `await` a `Future` from another crate inside a step. The way
-  is `async_(|| runtime.block_on(f))`, which holds a thread while it waits.
-  Libraries with a synchronous interface (`ureq`, `rusqlite`) fit better
-  than `reqwest` or `sqlx`.
 
 ## 5. How to position it in one sentence
 
