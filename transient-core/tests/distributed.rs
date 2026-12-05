@@ -687,3 +687,122 @@ fn mclustered_joins_the_results_of_all_the_nodes() {
     put_mailbox_key(format!("start-{}", base), "go".to_string());
     assert_eq!(wait_for(&out, 1), vec![vec![10701, 10702, 10703]]);
 }
+
+/// A chain of nodes: each one knows the next one, and the last one knows nobody. The crawl from the first one has to discover the
+/// rest through the nodes it knows
+fn chain_net(base: u16, count: u16, program: impl Fn(Vec<Node>, Arc<std::sync::Mutex<Vec<Vec<i64>>>>) -> Cloud<()>) -> Vec<Vec<i64>> {
+    let nodes: Vec<Node> = (0..count).map(|i| create_node("127.0.0.1", base + i)).collect();
+    let out: Arc<std::sync::Mutex<Vec<Vec<i64>>>> = Arc::default();
+    for (i, n) in nodes.iter().enumerate().rev() {
+        let neighbours: Vec<Node> = nodes.get(i + 1).cloned().into_iter().collect();
+        let prog = program(neighbours, out.clone());
+        let me = n.clone();
+        init_web_app(me, prog).run(&mut Ctx::new());
+    }
+    std::thread::sleep(Duration::from_millis(300));
+    put_mailbox_key(format!("start-{base}"), "go".to_string());
+    wait_for(&out, 1)
+}
+
+fn port_of_the_node() -> Cloud<Vec<i64>> {
+    cdo! { let m = on_all(get_my_node()); local(lift(move || vec![m.port as i64])) }
+}
+
+/// `explore_net`: the results of every node that can be discovered, joined with `mappend`. The first node knows the second one
+/// only, and the second one knows nobody
+#[test]
+fn explore_net_discovers_the_nodes_it_does_not_know() {
+    let got = chain_net(10801, 2, move |neighbours, out| {
+        cdo! {
+            [neighbours, out]
+            let _n = local(add_nodes(neighbours.clone()));
+            let me = on_all(get_my_node());
+            let _start = local(get_mailbox_key::<String, String>(format!("start-{}", me.port)));
+            let r = explore_net(port_of_the_node());
+            push(&out, { let mut r = r.clone(); r.sort(); r })
+        }
+    });
+    assert_eq!(got, vec![vec![10801, 10802]]);
+}
+
+/// A crawl through two hops (the first node knows the second one, which knows the third one). It does not work, in Rust nor in the
+/// Haskell original: an applicative whose term is a remote call that runs another applicative with a remote call (here, the
+/// `mappend` of each level of the crawl) gives no result. It is not specific to `explore_net`: `a <*> runAt n1 (b <*> runAt n2 c)`
+/// fails the same way, while a sequence instead of the inner applicative, or only one hop, work.
+#[test]
+fn explore_net_discovers_the_nodes_through_the_nodes() {
+    let got = chain_net(10821, 3, move |neighbours, out| {
+        cdo! {
+            [neighbours, out]
+            let _n = local(add_nodes(neighbours.clone()));
+            let me = on_all(get_my_node());
+            let _start = local(get_mailbox_key::<String, String>(format!("start-{}", me.port)));
+            let r = explore_net(port_of_the_node());
+            push(&out, { let mut r = r.clone(); r.sort(); r })
+        }
+    });
+    assert_eq!(got, vec![vec![10821, 10822, 10823]]);
+}
+
+/// `explore_net_until`: only the first result of the crawl is given
+#[test]
+fn explore_net_until_gives_only_the_first_result() {
+    let base = 10811u16;
+    let got = chain_net(base, 3, move |neighbours, out| {
+        cdo! {
+            [neighbours, out]
+            let _n = local(add_nodes(neighbours.clone()));
+            let me = on_all(get_my_node());
+            let _start = local(get_mailbox_key::<String, String>(format!("start-{}", me.port)));
+            let r = explore_net_until(port_of_the_node());
+            push(&out, r.clone())
+        }
+    });
+    assert_eq!(got.len(), 1, "{got:?}");
+    assert_eq!(got[0].len(), 1, "{got:?}");
+}
+
+/// An applicative whose term is a remote call that runs another applicative with a second remote call in its right term:
+/// `a <*> runAt n1 (b <*> (runAt n2 c <*> pure))`. In the replay of the log in the first node the call to the second one
+/// left the thread in `Remote` mode, and the second term of the inner applicative never ran (or its result was silenced)
+#[test]
+fn applicative_with_a_nested_applicative_over_two_hops() {
+    let base = 10971u16;
+    let got = chain_net(base, 3, move |neighbours, out| {
+        let (n1, n2) = (create_node("127.0.0.1", base + 1), create_node("127.0.0.1", base + 2));
+        let cat = |mut a: Vec<i64>, b: Vec<i64>| { a.extend(b); a };
+        let work = clift2(cat, port_of_the_node(), run_at(n1, clift2(cat, port_of_the_node(), clift2(cat, run_at(n2, port_of_the_node()), cpure(vec![])))));
+        cdo! {
+            [neighbours, out, work]
+            let _n = local(add_nodes(neighbours.clone()));
+            let me = on_all(get_my_node());
+            let _start = local(get_mailbox_key::<String, String>(format!("start-{}", me.port)));
+            let r = work.clone();
+            push(&out, { let mut r = r.clone(); r.sort(); r })
+        }
+    });
+    assert_eq!(got, vec![vec![10971, 10972, 10973]]);
+}
+
+
+/// The remote call is the first term of the inner applicative and the second one is local with its own log:
+/// `a <*> runAt n1 (runAt n2 c <*> b)`. The replay of the first term in the first node leaves its tokens in the buffer of the log,
+/// and the second term has to read its value after them: it came out as the value of the first node
+#[test]
+fn applicative_whose_first_term_is_a_remote_call_in_a_nested_applicative() {
+    let base = 11011u16;
+    let got = chain_net(base, 3, move |neighbours, out| {
+        let (n1, n2) = (create_node("127.0.0.1", base + 1), create_node("127.0.0.1", base + 2));
+        let add = |a: Vec<i64>, b: Vec<i64>| vec![a[0] + b[0]];
+        let work = clift2(add, run_at(n1, clift2(add, run_at(n2, port_of_the_node()), port_of_the_node())), port_of_the_node());
+        cdo! {
+            [neighbours, out, work]
+            let _n = local(add_nodes(neighbours.clone()));
+            let me = on_all(get_my_node());
+            let _start = local(get_mailbox_key::<String, String>(format!("start-{}", me.port)));
+            let r = work.clone();
+            push(&out, r.clone())
+        }
+    });
+    assert_eq!(got, vec![vec![3 * base as i64 + 3]]);
+}

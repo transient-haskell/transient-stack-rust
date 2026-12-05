@@ -327,6 +327,17 @@ impl<A: Send + 'static> Trans<A> {
     pub fn run(&self, ctx: &mut Ctx) -> Option<A> {
         (self.0)(ctx)
     }
+    /// `self >>= f`: `bind(self, f)` as a method, the way `Option::and_then` is written. `tdo!` expands to the same chain
+    ///
+    /// ```
+    /// use transient_core::*;
+    ///
+    /// let t = pure(2).and_then(|a| pure(3).map(move |b| a + b));
+    /// assert_eq!(t.run(&mut Ctx::new()), Some(5));
+    /// ```
+    pub fn and_then<B: Send + 'static>(self, f: impl Fn(A) -> Trans<B> + Send + Sync + 'static) -> Trans<B> {
+        bind(self, f)
+    }
     /// `fmap`. The function is pushed as a continuation, like in `bind`: if `self` does an `abduce`, the rest applies it
     pub fn map<B: Send + 'static>(self, f: impl Fn(A) -> B + Send + Sync + 'static) -> Trans<B> {
         let f = Arc::new(f);
@@ -697,6 +708,13 @@ where
         type R2<B> = Arc<Mutex<Option<(B, Vec<LogSeg>)>>>;
         let r1: R1<A> = Arc::default();
         let r2: R2<B> = Arc::default();
+        // the second term starts once: the thread that replays the first term (it holds the log that follows) and the one that
+        // left the first term pending compete for it
+        let second_started = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let claim = {
+            let second_started = second_started.clone();
+            move || !second_started.swap(true, std::sync::atomic::Ordering::SeqCst)
+        };
 
         // `drop n`: an endpoint inside a term restarts the partial log, which can then be shorter than `n`
         let added_since = move |ctx: &Ctx, n: usize| ctx.log.part_log.0.iter().skip(n).cloned().collect::<Vec<_>>();
@@ -710,20 +728,60 @@ where
             move |ctx: &mut Ctx, ld: Vec<LogSeg>, rd: Vec<LogSeg>| set_log(ctx, [seg0.clone(), ld, rd].concat(), h_end)
         };
 
+        // the second term, when the first one finished in this very thread: the segments of the first are already in the
+        // log, the second goes on after them and only the hash is normalised
+        let run_sync = {
+            let (f, r1, r2, b) = (f.clone(), r1.clone(), r2.clone(), b.clone());
+            Arc::new(move |ctx: &mut Ctx, ld_len: usize| {
+                tdo! {
+                    [f, r1, r2]
+                    let y = b.clone();
+                    Trans::new(move |ctx| {
+                        let rd = added_since(ctx, n0 + ld_len);
+                        *r2.lock().unwrap() = Some((y.clone(), rd));
+                        let first = r1.lock().unwrap().clone();
+                        first.map(|(x, _, _)| {
+                            ctx.log.hash = h_end;
+                            f(x, y.clone())
+                        })
+                    })
+                }
+                .run(ctx)
+            })
+        };
+
         let fparallel = {
-            let (f, r1, r2, join) = (f.clone(), r1.clone(), r2.clone(), join.clone());
+            let (f, r1, r2, join, claim, run_sync) = (f.clone(), r1.clone(), r2.clone(), join.clone(), claim.clone(), run_sync.clone());
             tdo! {
-                [f, r1, r2, join]
+                [f, r1, r2, join, claim, run_sync]
                 let x = a.clone();
                 Trans::new(move |ctx| {
                     let ld = added_since(ctx, n0);
                     *r1.lock().unwrap() = Some((x.clone(), ld.clone(), thread::current().id()));
                     ctx.log.hash = h_term;
                     let second = r2.lock().unwrap().clone();
-                    second.map(|(y, rd)| {
-                        join(ctx, ld, rd);
-                        f(x.clone(), y)
-                    })
+                    match second {
+                        Some((y, rd)) => {
+                            join(ctx, ld, rd);
+                            Some(f(x.clone(), y))
+                        }
+                        // In a replay the first term can be resolved in a thread that holds the log that follows (the one that goes on
+                        // after the continuation point of a call to a node), while the thread that started the node is left in
+                        // `Remote` mode and does not go on with the second term. The second term runs here, once the buffer has
+                        // skipped what the first term already wrote
+                        None if ctx.log.recover && claim() => {
+                            let own = LogB(ld.clone()).render();
+                            let buffer = get_parse_buffer().run(ctx).unwrap_or_default();
+                            // the marker of the statement of the first term is still in the buffer in front of what it wrote
+                            let marked = format!("e/{own}");
+                            let skip = if buffer.starts_with(&marked) { &marked } else { &own };
+                            if !skip.is_empty() && buffer.starts_with(skip.as_str()) {
+                                t_drop(skip.chars().count()).run(ctx);
+                            }
+                            (*run_sync)(ctx, ld.len())
+                        }
+                        None => None,
+                    }
                 })
             }
         };
@@ -769,38 +827,16 @@ where
             })
         };
 
-        // the second term, when the first one finished in this very thread: the segments of the first are already in the
-        // log, the second goes on after them and only the hash is normalised
-        let run_sync = {
-            let (f, r1, r2, b) = (f.clone(), r1.clone(), r2.clone(), b.clone());
-            move |ctx: &mut Ctx, ld_len: usize| {
-                tdo! {
-                    [f, r1, r2]
-                    let y = b.clone();
-                    Trans::new(move |ctx| {
-                        let rd = added_since(ctx, n0 + ld_len);
-                        *r2.lock().unwrap() = Some((y.clone(), rd));
-                        let first = r1.lock().unwrap().clone();
-                        first.map(|(x, _, _)| {
-                            ctx.log.hash = h_end;
-                            f(x, y.clone())
-                        })
-                    })
-                }
-                .run(ctx)
-            }
-        };
-
         let xparallel = {
-            let (r1, run_r) = (r1.clone(), run_r.clone());
+            let (r1, run_r, run_sync, claim) = (r1.clone(), run_r.clone(), run_sync.clone(), claim.clone());
             Trans::new(move |ctx: &mut Ctx| {
                 let first = r1.lock().unwrap().as_ref().map(|(_, ld, t)| (ld.len(), *t));
                 match first {
                     // the first term may be being executed in parallel and will give its result later; in serial mode
                     // (parsers) the second term does not start if the first has given no result
-                    None => if ctx.mode == Mode::Serial { None } else { run_r.run(ctx) },
-                    Some((ld_len, t)) if t == thread::current().id() => run_sync(ctx, ld_len),
-                    Some(_) => run_r.run(ctx),
+                    None => if ctx.mode == Mode::Serial || !claim() { None } else { run_r.run(ctx) },
+                    Some((ld_len, t)) if t == thread::current().id() => if claim() { (*run_sync)(ctx, ld_len) } else { None },
+                    Some(_) => if claim() { run_r.run(ctx) } else { None },
                 }
             })
         };
@@ -810,7 +846,25 @@ where
             ctx.log.hash = h_end;
             None
         });
-        let result = fparallel | xparallel | cleanup;
+        // The alternatives of the applicative do not depend on the mode. After a first term that was replayed through a call to a
+        // node, the thread comes back in `Remote` mode (the `teleport` of the replay marks it), and `|` would not run the second
+        // term. The second term belongs to the caller, not to the node that was called: it starts without the mark that the first
+        // term left, so that the thread that completes the applicative is not silenced. If it does not complete, the mark stays:
+        // the alternatives that follow must not run
+        let was_remote = ctx.mode == Mode::Remote;
+        let first_then = |x: Trans<C>, y: Trans<C>| Trans::new(move |ctx: &mut Ctx| x.run(ctx).or_else(|| y.run(ctx)));
+        let xparallel = Trans::new(move |ctx: &mut Ctx| {
+            let after_first = ctx.mode;
+            if after_first == Mode::Remote && !was_remote {
+                ctx.mode = Mode::Parallel;
+            }
+            let r = xparallel.run(ctx);
+            if r.is_none() {
+                ctx.mode = after_first;
+            }
+            r
+        });
+        let result = first_then(first_then(fparallel, xparallel), cleanup);
         // the flag goes back to what it was, in the thread that has the result
         let result = tdo! {
             let c = result.map(Taken::new);
