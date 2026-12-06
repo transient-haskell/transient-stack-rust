@@ -9,19 +9,49 @@ use std::sync::mpsc::{channel, Receiver};
 use std::time::{Duration, Instant};
 
 pub fn example(name: &str) -> PathBuf {
-    // target/debug/deps/restart-xxxx -> target/debug/examples/<name>
+    // The example executables are in `<target>/examples/<name>[.exe]`, but where the test binary
+    // itself sits depends on the layout of cargo (target/debug/deps/<test>-<hash> or
+    // target/debug/build/<pkg>/<hash>/out/<test>-<hash>), so the `examples` directory is looked
+    // for by walking up from the test binary instead of assuming a fixed number of parents
+    let mut name = name.to_string();
+    if !std::env::consts::EXE_SUFFIX.is_empty() {
+        name.push_str(std::env::consts::EXE_SUFFIX);
+    }
     let exe = std::env::current_exe().unwrap();
-    exe.parent().unwrap().parent().unwrap().join("examples").join(name)
+    let mut dir = exe.parent().unwrap().to_path_buf();
+    while let Some(parent) = dir.parent() {
+        let candidate = parent.join("examples").join(&name);
+        if candidate.exists() {
+            return candidate;
+        }
+        dir = parent.to_path_buf();
+    }
+    panic!("run `cargo build --examples` first: examples/{name} was not found from {exe:?}");
 }
 
 /// A child process that is killed when the test ends, also if it fails
 pub struct Node(pub Child);
 
 impl Node {
-    /// Sends a signal to the process (`kill -<name> <pid>`)
-    pub fn signal(&self, name: &str) {
-        let status = Command::new("kill").arg(format!("-{name}")).arg(self.0.id().to_string()).status().unwrap();
-        assert!(status.success());
+    /// Sends a signal to the process (`kill -<name> <pid>`).
+    ///
+    /// On Windows there are no POSIX signals and the SIGINT/SIGTERM handlers of the library do not exist either:
+    /// `TERM` and `INT` are the console command `end`, which takes the same path as the handlers (`exit_left`,
+    /// so the state is saved if it was asked to), and `KILL` terminates the process without running any handler.
+    pub fn signal(&mut self, name: &str) {
+        #[cfg(unix)]
+        {
+            let status = Command::new("kill").arg(format!("-{name}")).arg(self.0.id().to_string()).status().unwrap();
+            assert!(status.success());
+        }
+        #[cfg(windows)]
+        {
+            match name {
+                "TERM" | "INT" => self.type_line("end"),
+                "KILL" => self.0.kill().unwrap(),
+                other => panic!("signal {other} does not exist on Windows"),
+            }
+        }
     }
 
     /// Waits for the process to end, up to `secs` seconds; `None` if it is still alive

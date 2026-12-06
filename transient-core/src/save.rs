@@ -59,9 +59,10 @@ pub(crate) fn save_at_exit_if_asked() {
 pub(crate) fn register(table: &Arc<Closures>, exit: Option<Arc<ExitSlot>>) {
     tables().lock().unwrap().push(Arc::downgrade(table));
     *current_exit().lock().unwrap() = exit;
-    #[cfg(not(target_arch = "wasm32"))]
+    // signal_hook's `iterator` module is not available on Windows
+    #[cfg(all(not(target_arch = "wasm32"), not(windows)))]
     static WATCH: std::sync::Once = std::sync::Once::new();
-    #[cfg(not(target_arch = "wasm32"))]
+    #[cfg(all(not(target_arch = "wasm32"), not(windows)))]
     WATCH.call_once(|| {
         let mut signals = signal_hook::iterator::Signals::new([signal_hook::consts::SIGINT, signal_hook::consts::SIGTERM]).expect("signals");
         thread::spawn(move || {

@@ -16,11 +16,15 @@ serde_json = "1"
 # `Instant` and `SystemTime` that work in the browser (they are the ones of std elsewhere)
 web-time = "1"
 
-# the signals of the process: there are none in the browser
-[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+# the signals of the process: there are none in the browser, and the signal
+# iterator of signal-hook does not exist on Windows
+[target.'cfg(all(not(target_arch = "wasm32"), not(windows)))'.dependencies]
 signal-hook = "0.3"
-tokio = { version = "1", features = ["rt-multi-thread", "time", "net"], optional = true }
+# the `libc` of the reactor of `on_readable` (sched.rs), which is unix-only
 libc = { version = "0.2", optional = true }
+
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+tokio = { version = "1", features = ["rt-multi-thread", "time", "net"], optional = true }
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"], optional = true }
 rustls-pki-types = { version = "1", features = ["std"], optional = true }
 
