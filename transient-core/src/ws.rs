@@ -134,6 +134,9 @@ fn read_frame(r: &mut impl Read) -> Option<(bool, u8, Vec<u8>)> {
     if masked {
         r.read_exact(&mut mask).ok()?;
     }
+    if len > crate::net::MAX_MESSAGE {
+        return None;
+    }
     let mut payload = vec![0u8; len];
     r.read_exact(&mut payload).ok()?;
     if masked {

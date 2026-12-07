@@ -81,7 +81,7 @@ fn job_program() -> Cloud<()> {
                 std::thread::sleep(Duration::from_millis(std::env::var("RR_DELAY").ok().and_then(|d| d.parse().ok()).unwrap_or(6000)));
                 0i64
             }));
-            cpure(format!("{x} after"))
+            conce(format!("{x} after"))
         });
         on_all(lift({ let r = r.clone(); move || println!("RESULT {r}") }))
     }

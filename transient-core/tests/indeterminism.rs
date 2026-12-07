@@ -111,7 +111,7 @@ fn g1_group_of_events_in_several_threads() {
 fn s1_sync_waits_for_all_the_threads_and_gives_the_list() {
     let log = Log::default();
     let t = tdo! { [log]
-        let rs = sync(tdo! { let x = choose(vec![1u64, 2, 3]); lift(move || sleep(ms(x * 10))); pure(x) });
+        let rs = sync(tdo! { let x = choose(vec![1u64, 2, 3]); lift(move || sleep(ms(x * 10))); once(x) });
         say(&log, format!("sync {}", rs.len()))
     };
     assert_eq!(keep_all(t).len(), 1);
@@ -133,7 +133,7 @@ fn s2_sync_without_results_runs_the_alternative() {
 fn s3_sync1_gives_the_first_result() {
     let log = Log::default();
     let t = tdo! { [log]
-        let x = sync1(tdo! { let x = choose(vec![3u64, 1, 2]); lift(move || sleep(ms(x * 30))); pure(x) });
+        let x = sync1(tdo! { let x = choose(vec![3u64, 1, 2]); lift(move || sleep(ms(x * 30))); once(x) });
         say(&log, format!("sync1 {x}"))
     };
     keep_all(t);
@@ -144,7 +144,7 @@ fn s3_sync1_gives_the_first_result() {
 fn s4_timeout_that_arrives_in_time() {
     let log = Log::default();
     let t = tdo! { [log]
-        let x = timeout(ms(500), tdo! { async_(|| sleep(ms(10))); pure(1) });
+        let x = timeout(ms(500), tdo! { async_(|| sleep(ms(10))); once(1) });
         say(&log, format!("timeout ok {x}"))
     };
     keep_all(t);
@@ -155,7 +155,7 @@ fn s4_timeout_that_arrives_in_time() {
 fn s5_timeout_that_expires_runs_the_alternative() {
     let log = Log::default();
     let t = tdo! { [log]
-        let x = timeout(ms(50), tdo! { async_(|| sleep(ms(300))); pure(1) });
+        let x = timeout(ms(50), tdo! { async_(|| sleep(ms(300))); once(1) });
         say(&log, format!("timeout ok {x}"))
     } | say(&log, "timeout vencido");
     keep_all(t);
@@ -176,7 +176,7 @@ fn t1_group_by_time_groups_what_arrives_in_each_interval() {
     let t = tdo! { [t2]
         let xs = group_by_time(ms(100), events);
         lift(move || t2.lock().unwrap().push(xs.clone()));
-        if t2.lock().unwrap().len() >= 3 { exit(()) } else { pure(()) }
+        if t2.lock().unwrap().len() >= 3 { exit(()) } else { once(()) }
     };
     assert_eq!(keep_with(|| Cursor::new(""), t), Ok(()));
     let tandas = tandas.lock().unwrap().clone();
@@ -263,7 +263,7 @@ fn b1_burst_gives_done_after_the_silence() {
     let t = tdo! { [log]
         let r = burst(ms(100), comp);
         say(&log, format!("burst {r:?}"));
-        if r == StreamData::Done { exit(()) } else { pure(()) }
+        if r == StreamData::Done { exit(()) } else { once(()) }
     };
     let res: Result<(), String> = keep_with(|| Cursor::new(""), t);
     assert_eq!(res, Ok(()));
@@ -285,7 +285,7 @@ fn b2_burst_with_a_stream_gives_a_single_done_at_the_end() {
     let t = tdo! { [log]
         let r = burst(ms(100), comp);
         say(&log, format!("burst {r:?}"));
-        if r == StreamData::Done { exit(()) } else { pure(()) }
+        if r == StreamData::Done { exit(()) } else { once(()) }
     };
     let res: Result<(), String> = keep_with(|| Cursor::new(""), t);
     assert_eq!(res, Ok(()));

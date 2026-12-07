@@ -142,7 +142,7 @@ pub fn init_browser_app_to<A: Loggable + Send + Sync + 'static>(server: Node, ap
     tdo! {
         [app]
         init_state(node.clone(), Arc::new(Closures::default()));
-        first_cont() | pure(());
+        first_cont() | once(());
         abduce();
         app
     }

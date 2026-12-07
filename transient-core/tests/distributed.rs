@@ -42,7 +42,7 @@ fn check_wormhole_teleport_composition() {
                 let r2 = local(lift({ let r = r.clone(); move || (r.clone(), "WORLD".to_string()) }));
                 let _t2 = teleport();
                 let _c = should_run_in(n0.clone());
-                cpure(r2.clone())
+                conce(r2.clone())
             });
             push(&out, r)
         }
@@ -67,7 +67,7 @@ fn check_applicative_with_remote() {
                             [n0, n1]
                             let r = at_remote(cdo! { [n1] let _s = should_run_in(n1.clone()); local(lift(move || x.to_string())) });
                             let _s0 = should_run_in(n0.clone());
-                            cpure(r)
+                            conce(r)
                         }
                     }
                 };
@@ -120,7 +120,7 @@ fn check_streaming() {
                     let _s = should_run_in(n1.clone());
                     local(threads(0, or(async_(|| "%STRE".to_string()), async_(|| "AMING".to_string()))))
                 });
-                cpure(r)
+                conce(r)
             });
             push(&out, r)
         }
@@ -198,7 +198,7 @@ fn check_monadic_distributed() {
                 [n1, n2]
                 let _a = should_run_in(n1.clone());
                 let r = local(lift(|| "HELLO".to_string()));
-                run_at(n2.clone(), cdo! { [n2, r] let _b = should_run_in(n2.clone()); cpure(format!("{r}WORLD")) })
+                run_at(n2.clone(), cdo! { [n2, r] let _b = should_run_in(n2.clone()); conce(format!("{r}WORLD")) })
             });
             push(&out, r)
         }
@@ -261,7 +261,7 @@ fn same_in_every_node(nodes: Vec<Node>, r: Vec<i64>) -> Cloud<Vec<Vec<i64>>> {
         let a = call(nodes[1].clone(), r.clone());
         let b = call(nodes[2].clone(), r.clone());
         let c = call(nodes[3].clone(), r.clone());
-        cpure(vec![a, b, c])
+        conce(vec![a, b, c])
     }
 }
 
@@ -337,7 +337,7 @@ fn check_applicative_twice() {
 fn check_semigroup_derived() {
     let out = run_in_four_nodes(10031, |nodes, out| {
         let (n1, n2, n3) = (nodes[1].clone(), nodes[2].clone(), nodes[3].clone());
-        let mono = |c: Cloud<i64>| clift2(|a: i64, _: ()| vec![a], c, cpure(()));
+        let mono = |c: Cloud<i64>| clift2(|a: i64, _: ()| vec![a], c, conce(()));
         cdo! {
             [n1, n2, n3, out, mono]
             let _go = go();
@@ -375,7 +375,7 @@ fn check_new_operator() {
     }
     let out = run_in_four_nodes(10051, |nodes, out| {
         let (n1, n2, n3) = (nodes[1].clone(), nodes[2].clone(), nodes[3].clone());
-        let one = |c: Cloud<i64>| clift2(|a: i64, _: ()| vec![a], c, cpure(()));
+        let one = |c: Cloud<i64>| clift2(|a: i64, _: ()| vec![a], c, conce(()));
         cdo! {
             [n1, n2, n3, out, one]
             let _go = go();
@@ -400,7 +400,7 @@ fn check_run_at_self_in_called_node() {
                 let me = local(get_my_node());
                 let a = run_at(me.clone(), local(lift(|| 5i64)));
                 let b = run_at(me.clone(), local(lift(|| 6i64)));
-                cpure((a, b))
+                conce((a, b))
             });
             push(&out, r)
         }
@@ -424,7 +424,7 @@ fn check_on_nodes_from_called_node() {
         cdo! {
             [n1, out, calls]
             let _go = go();
-            let _x = run_at(n1.clone(), cdo! { [calls] let _c = calls.clone(); cempty::<()>() }) | cpure(());
+            let _x = run_at(n1.clone(), cdo! { [calls] let _c = calls.clone(); cempty::<()>() }) | conce(());
             push(&out, ())
         }
     });
@@ -771,7 +771,7 @@ fn applicative_with_a_nested_applicative_over_two_hops() {
     let got = chain_net(base, 3, move |neighbours, out| {
         let (n1, n2) = (create_node("127.0.0.1", base + 1), create_node("127.0.0.1", base + 2));
         let cat = |mut a: Vec<i64>, b: Vec<i64>| { a.extend(b); a };
-        let work = clift2(cat, port_of_the_node(), run_at(n1, clift2(cat, port_of_the_node(), clift2(cat, run_at(n2, port_of_the_node()), cpure(vec![])))));
+        let work = clift2(cat, port_of_the_node(), run_at(n1, clift2(cat, port_of_the_node(), clift2(cat, run_at(n2, port_of_the_node()), conce(vec![])))));
         cdo! {
             [neighbours, out, work]
             let _n = local(add_nodes(neighbours.clone()));

@@ -149,7 +149,7 @@ fn the_node_serves_https_and_http() {
     let (cert, key) = certificate(&d, "node");
     start_tls(&cert, &key);
     let node = create_node("127.0.0.1", 10241);
-    init_web_app(node, cpure(())).run(&mut Ctx::new());
+    init_web_app(node, conce(())).run(&mut Ctx::new());
     std::thread::sleep(Duration::from_millis(300));
     let get = |url: &str| {
         let o = Command::new("curl").args(["-sk", "-m", "5", "-o", "/dev/null", "-w", "%{http_code}", url]).output().expect("curl");

@@ -100,7 +100,7 @@ pub fn teleport() -> Cloud<()> {
             let (log, conn) = lc.clone();
             move |ctx| {
                 let (log, calling) = (log.clone(), conn.calling);
-                let kill_order = if calling && !log.recover { notify_called_node(conn.clone()) } else { pure(()) };
+                let kill_order = if calling && !log.recover { notify_called_node(conn.clone()) } else { once(()) };
                 or(endpoint_with(None, kill_order), Trans::new(move |ctx| {
                     let applicative = ctx.is_applicative;
                     let skipped = matches!(log.rest_log.first(), Some(Fragment::Text(s)) if s.starts_with("w/"));
@@ -263,7 +263,7 @@ pub fn at_remote_with<A: Loggable + Clone + Send + Sync + 'static>(compact: bool
         }));
         let r = loggedc_with(compact, proc);
         teleport();
-        cpure(r)
+        conce(r)
     }
 }
 

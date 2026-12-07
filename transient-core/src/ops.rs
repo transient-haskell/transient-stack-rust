@@ -35,7 +35,7 @@ where
             tdo! {
                 [x]
                 mb2.clone();
-                pure(x)
+                once(x)
             }
         }));
         ctx.fcomp = fs.push(k);
@@ -207,6 +207,6 @@ pub fn open_close<A: Clone + Send + Sync + 'static>(
         [close]
         let res = open;
         on_finish(move |_| close(res.clone()));
-        pure(res)
+        once(res)
     }
 }

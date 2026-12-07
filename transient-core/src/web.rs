@@ -17,6 +17,7 @@
 
 use super::*;
 use serde::{Deserialize, Serialize};
+use std::collections::HashSet;
 use std::sync::OnceLock;
 use std::time::Instant;
 
@@ -275,7 +276,7 @@ fn set_session(ctx: &mut Ctx, session: &str) {
 /// a replay finds the same session.
 fn init_session(id_session: String) -> Trans<()> {
     if id_session != "0" {
-        return pure(());
+        return once(());
     }
     let from_cookie_and_log = logged(Trans::new(|ctx| {
         let headers = ctx.get::<HttpHeaders>();
@@ -296,7 +297,7 @@ fn init_session(id_session: String) -> Trans<()> {
             let session = from_cookie_and_log;
             set_session_of(session)
         },
-        pure(()),
+        once(()),
     )
 }
 
@@ -437,7 +438,7 @@ where
         if !log.recover || pstring.is_empty() {
             if is_self {
                 // (string "e/" >> string "e/") <|> return "e/"
-                or(tdo! { string("e/"); string("e/") }, pure("e/".to_string())).run(ctx);
+                or(tdo! { string("e/"); string("e/") }, once("e/".to_string())).run(ctx);
             } else {
                 end_with_response(&conn_send).run(ctx);
                 send_cookies(ctx, &conn_send);
@@ -457,9 +458,8 @@ where
             endpoint_etc(ident2);
             let r = read_response;
             init_session(id_session);
-            // the output that follows answers the request that has arrived
-            del_data::<Answering>();
-            pure(r)
+            end_with_response_of_request();
+            once(r)
         }
         .run(ctx)
     })
@@ -499,20 +499,20 @@ pub fn moutput<A: Serialize>(x: &A) -> Cloud<()> {
 fn send_fragment(tosend: String) -> Trans<()> {
     Trans::new(move |ctx| {
         let conn = (*ctx.get::<Connection>()?).clone();
-        end_with_response(&conn).run(ctx);
         msend(&conn, &chunk(&tosend));
         Some(())
     })
 }
 
-/// The mark of a computation that has already taken the charge of ending the response (`InitSendSequence`)
-#[derive(Clone)]
-struct Answering;
+/// The connections whose response is a stream (`mstream`): it is not ended when there is no thread to run
+fn streams() -> &'static Mutex<HashSet<usize>> {
+    static S: OnceLock<Mutex<HashSet<usize>>> = OnceLock::new();
+    S.get_or_init(Default::default)
+}
 
-/// The first output of the computation that responds to a request takes the charge of ending the response: it ends when
-/// no thread of that computation is running. A thread that only waits (the next `minput`, for example) does not count, so
-/// a chain of `minput`s ends each response, and the alternatives share one response. The next request starts again
-/// (`minput` removes the mark when it receives it) (`endWithResponse`).
+/// Ends the response of the request when the computation that serves it has no thread to run. A thread that only waits for
+/// an event (the next `minput`, for example) does not count. A stream is ended by its own finish (`mstream`)
+/// (`endWithResponse`).
 fn end_with_response(conn: &Connection) -> Trans<()> {
     let http = match &*conn.kind.lock().unwrap() {
         Some(ConnKind::Http(s)) => Some(s.clone()),
@@ -520,14 +520,25 @@ fn end_with_response(conn: &Connection) -> Trans<()> {
     };
     let request = conn.id;
     Trans::new(move |ctx| {
-        let Some(sock) = http.clone().filter(|_| ctx.get::<Answering>().is_none()) else { return Some(()) };
-        sock.take_charge(request, ResponseState::Answering);
-        ctx.set(Answering);
+        let Some(sock) = http.clone() else { return Some(()) };
         on_wait_threads(move |_| {
             let sock = sock.clone();
-            lift(move || sock.end_response(request, ResponseState::Answering))
+            lift(move || {
+                if !streams().lock().unwrap().contains(&request) {
+                    sock.end_response(request)
+                }
+            })
         })
         .run(ctx)
+    })
+}
+
+/// The computation that serves the request that has just arrived hangs from this endpoint, not from the thread that
+/// received the request: the response is ended when this computation has nothing to run
+fn end_with_response_of_request() -> Trans<()> {
+    Trans::new(|ctx| {
+        let conn = (*ctx.get::<Connection>()?).clone();
+        end_with_response(&conn).run(ctx)
     })
 }
 
@@ -562,17 +573,20 @@ fn start_stream() -> Trans<()> {
             _ => None,
         });
         let Some((sock, request, node)) = http else { return Some(()) };
-        sock.take_charge(request, ResponseState::Streaming);
+        streams().lock().unwrap().insert(request);
         if let Some(node) = node {
             let previous = session_streams().lock().unwrap().insert(node.host, (sock.clone(), request));
             if let Some((sock, previous)) = previous.filter(|(_, previous)| *previous != request) {
-                sock.end_response(previous, ResponseState::Streaming);
+                sock.end_response(previous);
             }
         }
         // in a thread of its own: the finish must see only the stream, not the listeners of the other alternatives
         on_finish(move |_| {
             let sock = sock.clone();
-            lift(move || sock.end_response(request, ResponseState::Streaming))
+            lift(move || {
+                streams().lock().unwrap().remove(&request);
+                sock.end_response(request)
+            })
         })
         .run(ctx)
     })

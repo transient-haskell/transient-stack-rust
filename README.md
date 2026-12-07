@@ -1,11 +1,13 @@
 # transient-stack-rust
 
-> **Reclaim the joy of programming with `transient-rs`: Express complex, distributed problems in seamless, understandable, high-level, cohesive code, with the speed of Rust, so you spend less time being dependent on LLMs to stitch together async boilerplate, and more time building actual solutions being productive and in control, without selling your soul to the gods of AI.**
+> **Reclaim the joy of programming with `transient-rs`: Express complex, distributed problems in seamless, understandable, high-level, cohesive code, so you spend less time being dependent on LLMs to stitch together async boilerplate, and more time building actual solutions being productive and in control, without selling your soul to the gods of AI.**
 
 
 Composable computations that run in several threads and on several computer nodes, survive a restart, and run the same code on the server and in the browser.
 
 With this library You can **prototype distributed and peer-to-peer systems quickly**: A node is a process that runs the program; it calls other nodes (`run_at`), asks all of them (`clustered`) and waits for the answers, and the same program runs in all of them. A network of cooperating nodes is a few lines, not a protocol.
+
+> **Status.** A recent port of Transient, not yet mature for production. It is ready for **prototyping complex distributed systems and multi-user workflows** — and, of course, anything less complex — with code that stays at the level of the user requirements: the program reads like what it has to do. See *Status, Limits & Trust Model*.
 
 ---
 
@@ -79,6 +81,28 @@ let total = keep_all(await_future(|| fetch_price("a")) + await_future(|| fetch_p
 
 A future that blocks inside (a synchronous call in an `async` block) holds a Tokio worker; such calls go in `async_`.
 
+### Chaining steps: `and_then` or `tdo!` / `cdo!`
+
+A step that needs the result of the previous one can be written as a method, the way `Option::and_then` is, or with the `tdo!` (for `Trans`) / `cdo!` (for `Cloud`) block. Both are the same chain: the block expands to `bind` / `cbind`, and `and_then` is `bind` as a method (also on `Cloud`).
+
+```rust
+fn read_order() -> Trans<i64>           { lift(|| 42) }
+fn charge(amount: i64) -> Trans<String> { lift(move || format!("charged {amount}")) }
+fn receipt(s: String) -> Trans<usize>   { once(s.len()) }
+
+// each step is a function that takes the previous result: no names in between
+let a = read_order().and_then(charge).and_then(receipt);
+
+// the same with the block
+let b = tdo! {
+    let amount = read_order();
+    let s = charge(amount);
+    receipt(s)
+};
+```
+
+Use `and_then` for short pipelines where each result goes only to the next step. Use the block when a value is used in several later steps: the steps are `Fn` closures that may run more than once, so with `and_then` you clone by hand what a nested closure needs, and the block does it for you.
+
 ---
 
 ## Durable Computations & Resource Safety
@@ -132,7 +156,7 @@ wormhole(node, cdo! {
     teleport();
     let x = f();
     teleport();
-    x
+    conce(x)
 })
 ```
 
@@ -173,7 +197,7 @@ pub fn feature() -> Cloud<()> {
                 println!("{r}");
                 std::thread::sleep(Duration::from_secs(1));
             }));
-            cpure(r)
+            conce(r)
         });
         local(render(raw_html(h2(r))))
     })
@@ -275,7 +299,7 @@ The node serves the page and nothing more: it does not list the `minput`s by its
 - You need the absolute maximum throughput on a stateless HTTP proxy or a pure I/O fan-out. Use Tokio / hyper directly.
 - Your system is 100% stateless and has no need for resumption after a crash.
 - Your team refuses to use `tdo!` / `cdo!` macros and insists on the explicit verbosity of `Future`s.
-- You need exactly-once delivery guarantees across untrusted nodes. The contract is at-least-once; effects that must not repeat have to be idempotent.
+- You need delivery guarantees across untrusted nodes. Delivery is exactly once between the nodes of a cluster (see *Delivery*), but the cluster trusts every node that holds the cookie.
 
 
 ---
@@ -305,7 +329,7 @@ cargo test --workspace --features tls  # and secure communications
 
 ## Status, Limits & Trust Model
 
-A young project: it has the tests of this repository (265, some with processes that are killed and restarted) and no experience of deployment. Before betting a project on it, try it with your own case.
+A recent port, not yet mature for production: it has the tests of this repository (265, some with processes that are killed and restarted) and no experience of deployment. Where it already pays off is prototyping: complex distributed systems and multi-user workflows, and anything simpler, written at the level of the requirements instead of the plumbing. Before betting a production project on it, try it with your own case.
 
 **Trust.** What travels between nodes is not code: the program is in every node, and a message only says "go on at this point with these values". Even so, a node that can send messages can make another one run its own program with values of its choice, so the nodes of a cluster must trust each other:
 
@@ -313,7 +337,7 @@ A young project: it has the tests of this repository (265, some with processes t
 - With `init_tls` the traffic is encrypted; with `init_tls_verified` the caller also checks the certificate of the node that it calls. The called node does not ask for a certificate of the caller (there are no client certificates).
 - The points where a node continues have no permissions: whoever holds the cookie can address any of them. It is made for a cluster of your own or a permissioned one, not for an open network.
 
-**Delivery.** There is no promise of exactly once. A `job_task` that was interrupted is executed again from its start (at least once), so what it does must tolerate it. In general, make idempotent the effects that must not be repeated (a payment).
+**Delivery.** A `job` records in its own record any exception raised after it. If it is a `ConnectionError`, the record also holds the node that it waits for: when that node recovers and says hello (`Ping`), the job is launched again and the call is sent. So a failed connection does not lose the message, and delivery between nodes is exactly once. What is left is recovery after a crash, which the checkpoints cover. A `job_task` that was interrupted is executed again from its start (at least once), so what it does must tolerate it: make idempotent the effects that must not be repeated (a payment).
 
 **Changing the program.** A point where a node continues is named after its position in the program. If the program changes while there are computations in flight, their points may not match the new names, and a message for a point that does not exist is not delivered (the node reports it as an error). There is no versioning: let the computations in flight end before updating, or keep the old program running until they end.
 
@@ -330,6 +354,54 @@ A young project: it has the tests of this repository (265, some with processes t
 | `axiom` | The widgets that run in the browser, the cells and the builder of DOM: they are drawn by Rust compiled to wasm and compose with the same operators. |
 
 ---
+
+## In one thread, `|` is an if-then-else
+
+`|` is a merge because of threads. `a | b` runs `a` first, in the same thread, and runs `b` only if `a` gives no
+result in that thread: when `a` ends with `empty()`, or when it moves the rest of the computation to another thread
+(`abduce()`, `async_`, a `minput` that waits for its request...). If `a` gives a result in the same thread, `b` does not
+run at all. So in one thread, with `empty()` as "false", `|` is an if-then-else:
+
+```rust
+keep_all(once(1) | once(2));                    // [1]: `b` does not run
+keep_all(empty::<i32>() | once(2));             // [2]: the "else"
+keep_all(tdo! { abduce(); once(1) } | once(2)); // [2, 1]: `a` went to another thread, both run
+```
+
+A computation that gives `empty()` when it does not apply is a condition: `a | b` reads "`a`, or else `b`".
+
+To run both terms in one thread, in sequence, there is `branch()`: it is `abduce()` without a new thread. The rest of the
+computation runs right there, and when it ends the alternative runs, in the same thread:
+
+```rust
+keep_all(tdo! { branch(); once(1) } | once(2)); // [1, 2]: in sequence, in the same thread
+```
+
+Two uses of this:
+
+* **Parsers.** Each alternative is a rule tried on the same text: `a | b` tries `a`, and if it fails, `b`. The parse
+  primitives are atomic (one that fails does not advance), but a rule of several steps that fails in the middle leaves
+  the text consumed: `try_` puts the position back so that the next alternative sees the text intact.
+* **Processing options for one input, added without touching the previous ones.** Each option checks whether it
+  applies and gives `empty()` if not. A new option is one more `| option()`; the others do not change. If each option
+  is wrapped in `try_`, a new one that shares a prefix with an old one (`add all` and `add <n>`) needs no change in the
+  old one either. The "else" (an option that always applies) goes last.
+
+```rust
+fn add() -> Trans<String> { try_(tdo! { symbol("add "); let n = int(); once(format!("added {n}")) }) }
+fn del() -> Trans<String> { try_(tdo! { symbol("del "); let n = int(); once(format!("deleted {n}")) }) }
+fn list() -> Trans<String> { try_(tdo! { symbol("list"); once("listed".to_string()) }) }
+fn add_all() -> Trans<String> { try_(tdo! { symbol("add all"); once("added all".to_string()) }) } // added later
+fn unknown() -> Trans<String> { tdo! { let s = parse_string(); once(format!("unknown: {s}")) } }
+
+let commands = || add() | del() | list() | add_all() | unknown();
+keep_all(with_parse_string("add 3", commands()));   // ["added 3"]
+keep_all(with_parse_string("add all", commands())); // ["added all"]
+keep_all(with_parse_string("foo", commands()));     // ["unknown: foo"]
+```
+
+Without `try_` in `add`, `"add all"` gives `["unknown: all"]`: `add` consumed `"add "`, failed at `int()`, and the
+alternatives that follow saw only `"all"`.
 
 ## License
 

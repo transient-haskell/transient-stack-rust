@@ -25,6 +25,10 @@ impl HttpHeaders {
     }
 }
 
+/// The longest line and the most headers of a request that are accepted
+const MAX_LINE: u64 = 8 << 10;
+const MAX_HEADERS: usize = 100;
+
 /// A request: its headers and the body
 #[derive(Clone)]
 pub struct HttpRequest {
@@ -38,7 +42,7 @@ pub(crate) fn read_request(reader: &mut BufReader<Stream>, first_line: Option<St
         Some(l) => l,
         None => {
             let mut l = String::new();
-            if reader.read_line(&mut l).ok()? == 0 {
+            if reader.by_ref().take(MAX_LINE).read_line(&mut l).ok()? == 0 {
                 return None;
             }
             l
@@ -49,7 +53,10 @@ pub(crate) fn read_request(reader: &mut BufReader<Stream>, first_line: Option<St
     let mut headers = Vec::new();
     loop {
         let mut l = String::new();
-        reader.read_line(&mut l).ok()?;
+        reader.by_ref().take(MAX_LINE).read_line(&mut l).ok()?;
+        if headers.len() >= MAX_HEADERS {
+            return None;
+        }
         let l = l.trim_end();
         if l.is_empty() {
             break;
@@ -61,6 +68,9 @@ pub(crate) fn read_request(reader: &mut BufReader<Stream>, first_line: Option<St
     let mut body = Vec::new();
     if head.method == "POST" {
         if let Some(len) = head.get("Content-Length").and_then(|l| l.parse::<usize>().ok()) {
+            if len > crate::net::MAX_MESSAGE {
+                return None;
+            }
             body = vec![0; len];
             reader.read_exact(&mut body).ok()?;
         }
@@ -169,10 +179,9 @@ pub(crate) fn serve_page(stream: &HttpSock, path: &str) {
         return;
     };
     let response = format!(
-        "HTTP/1.0 200 OK\r\nContent-Type: {}\r\nConnection: close\r\nContent-Length: {}\r\nSet-Cookie:cookie={}\r\n\r\n",
+        "HTTP/1.0 200 OK\r\nContent-Type: {}\r\nConnection: close\r\nContent-Length: {}\r\n\r\n",
         mime_of(file),
-        content.len(),
-        crate::net::cluster_cookie_now()
+        content.len()
     );
     stream.write(response.as_bytes());
     stream.write(&content);
@@ -190,22 +199,10 @@ pub(crate) fn chunk(body: &str) -> String {
 /// open, without the blank line that ends them, so that the cookies that the program sets go inside them (`HttpSock`).
 pub(crate) const RESPONSE_HEAD: &str = "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nTransfer-Encoding: chunked\r\n";
 
-/// Who ends an open response (`ResponseState`)
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum ResponseState {
-    /// nothing has been sent: it is ended when no thread remains in the computation of the request
-    Unanswered,
-    /// when the computation that responds has no running thread
-    Answering,
-    /// when its stream finishes (`mstream`)
-    Streaming,
-}
-
 /// The response that is open in a connection
 struct Response {
     /// the identifier of the `Connection` of its request
     request: usize,
-    state: ResponseState,
     /// the headers are not ended yet: the cookies still fit in them
     head_open: bool,
     /// the client asked to close the connection after the response (`Connection: close`, HTTP/1.0)
@@ -239,7 +236,7 @@ impl HttpSock {
     pub(crate) fn start_response(&self, request: usize, close: bool) {
         let mut response = self.response.lock().unwrap();
         self.write(RESPONSE_HEAD.as_bytes());
-        *response = Some(Response { request, state: ResponseState::Unanswered, head_open: true, close });
+        *response = Some(Response { request, head_open: true, close });
     }
 
     /// Whether the response of that request is still open
@@ -247,20 +244,11 @@ impl HttpSock {
         self.response.lock().unwrap().as_ref().is_some_and(|r| r.request == request)
     }
 
-    /// Changes who ends the response: only an unanswered one becomes `Answering`; any one can become a stream
-    pub(crate) fn take_charge(&self, request: usize, state: ResponseState) {
-        if let Some(r) = self.response.lock().unwrap().as_mut() {
-            if r.request == request && (state == ResponseState::Streaming || r.state == ResponseState::Unanswered) {
-                r.state = state;
-            }
-        }
-    }
-
-    /// Ends the response of that request, if it is open and in that state: the headers, if they are still open, and the
-    /// last chunk (`endResponse`). The connection stays open for the next request, unless the client asked to close it.
-    pub(crate) fn end_response(&self, request: usize, state: ResponseState) {
+    /// Ends the response of that request, if it is open: the headers, if they are still open, and the last chunk
+    /// (`endResponse`). The connection stays open for the next request, unless the client asked to close it.
+    pub(crate) fn end_response(&self, request: usize) {
         let mut response = self.response.lock().unwrap();
-        if let Some(r) = response.take_if(|r| r.request == request && r.state == state) {
+        if let Some(r) = response.take_if(|r| r.request == request) {
             self.write(if r.head_open { b"\r\n0\r\n\r\n" } else { b"0\r\n\r\n" });
             if r.close {
                 self.shutdown();

@@ -134,7 +134,7 @@ fn m1_put_and_get_by_type_and_delete_mailbox() {
     let reader = tdo! { [log]
         let x = get_mailbox::<N1>();
         say(&log, format!("got {}", x.0));
-        if x.0 == 3 { lift(|| delete_mailbox::<N1>()) } else { pure(()) }
+        if x.0 == 3 { lift(|| delete_mailbox::<N1>()) } else { once(()) }
     };
     let writer = tdo! { lift(|| (1..=3).for_each(|i| put_mailbox(N1(i)))); empty() };
     assert_eq!(ends(reader | writer), Some(3));

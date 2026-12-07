@@ -59,7 +59,7 @@ fn init_web_app_with<A: Loggable + Send + Sync + 'static>(table: Closures, node:
     tdo! {
         [listening, app]
         init_state(node, Arc::new(table));
-        listening | first_cont() | pure(());
+        listening | first_cont() | once(());
         abduce();
         app
     }

@@ -8,7 +8,7 @@ use wasm_bindgen::prelude::*;
 fn page() -> Trans<()> {
     tdo! {
         render(raw_html(p("one")));
-        let n = pure(2);
+        let n = once(2);
         render(raw_html(p(format!("two {n}"))).within(div));
         render(raw_html(p("three")))
     }

@@ -60,7 +60,7 @@ fn a_reentrant_chain_comes_back_to_the_first_node() {
                     run_at(n1.clone(), cdo! {
                         [n2, b]
                         let c = local(lift({ let b = b.clone(); move || (b.clone(), "WORLD2".to_string()) }));
-                        run_at(n2.clone(), cpure(c.clone()))
+                        run_at(n2.clone(), conce(c.clone()))
                     })
                 })
             });

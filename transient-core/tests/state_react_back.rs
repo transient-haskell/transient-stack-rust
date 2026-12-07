@@ -54,7 +54,7 @@ fn react_continues_in_the_thread_that_calls_the_callback() {
     let t = tdo! { [sn]
         let i = react(move |cb| *s.lock().unwrap() = Some(cb), || ());
         lift(move || sn.lock().unwrap().push((i, thread::current().id())));
-        if i == 3 { exit(i) } else { pure(()) }
+        if i == 3 { exit(i) } else { once(()) }
     };
 
     let external = thread::spawn(move || {
@@ -81,7 +81,7 @@ fn react_holds_the_tree_until_the_listener_is_removed() {
     let t = tdo! {
         let i = react_id(true, "ev-del", move |cb| *s.lock().unwrap() = Some(cb), || ());
         del_listener("ev-del");
-        pure(i)
+        once(i)
     };
     let external = thread::spawn(move || {
         sleep(ms(50));
@@ -107,7 +107,7 @@ fn await_future_goes_on_with_the_output_of_a_future() {
     let t = tdo! {
         let a = await_future(|| async { tokio::time::sleep(ms(100)).await; 7i64 });
         let b = await_future(|| async { tokio::time::sleep(ms(100)).await; 5i64 });
-        pure(a * 10 + b)
+        once(a * 10 + b)
     };
     assert_eq!(keep_all(t), [75]);
     assert!(t0.elapsed() >= ms(200), "one after the other");
@@ -155,7 +155,7 @@ fn retry_resumes_forward_from_the_point_of_registration() {
 fn handlers_registered_before_a_thread_are_inherited_by_it() {
     let log: Log = Arc::default();
     let t = tdo! { [log]
-        on_undo(pure(()), push(&log, "undo"));
+        on_undo(once(()), push(&log, "undo"));
         abduce();
         undo::<()>()
     };
@@ -181,8 +181,8 @@ fn a_handler_that_stops_ends_the_backtracking() {
 fn local_back_sees_the_outer_handlers_after_the_inner_ones() {
     let log: Log = Arc::default();
     let t = tdo! { [log]
-        on_undo(pure(()), push(&log, "outer"));
-        local_back::<(), ()>(tdo! { on_undo(pure(()), push(&log, "inner")); undo::<()>() })
+        on_undo(once(()), push(&log, "outer"));
+        local_back::<(), ()>(tdo! { on_undo(once(()), push(&log, "inner")); undo::<()>() })
     };
     keep_all(t);
     assert_eq!(*log.lock().unwrap(), ["inner", "outer"]);
@@ -192,8 +192,8 @@ fn local_back_sees_the_outer_handlers_after_the_inner_ones() {
 fn local_back_discards_the_handlers_registered_inside_when_it_ends() {
     let log: Log = Arc::default();
     let t = tdo! { [log]
-        on_undo(pure(()), push(&log, "outer"));
-        local_back::<(), ()>(on_undo(pure(()), push(&log, "inner")));
+        on_undo(once(()), push(&log, "outer"));
+        local_back::<(), ()>(on_undo(once(()), push(&log, "inner")));
         undo::<()>()
     };
     keep_all(t);
@@ -204,8 +204,8 @@ fn local_back_discards_the_handlers_registered_inside_when_it_ends() {
 fn local_back_with_a_thread_inside_still_fires_inner_then_outer() {
     let log: Log = Arc::default();
     let t = tdo! { [log]
-        on_undo(pure(()), push(&log, "outer"));
-        local_back::<(), ()>(tdo! { on_undo(pure(()), push(&log, "inner")); abduce(); undo::<()>() })
+        on_undo(once(()), push(&log, "outer"));
+        local_back::<(), ()>(tdo! { on_undo(once(()), push(&log, "inner")); abduce(); undo::<()>() })
     };
     keep_all(t);
     assert_eq!(*log.lock().unwrap(), ["inner", "outer"]);
@@ -284,10 +284,10 @@ fn the_same_thread_can_undo_and_retry_several_times() {
     let n = Arc::new(AtomicUsize::new(0));
     let (l1, l2) = (log.clone(), log.clone());
     let t = tdo! { [n, l1, l2]
-        on_undo(pure(()), tdo! { lift({ let l = l1.clone(); move || l.lock().unwrap().push("undo".into()) }); retry() });
+        on_undo(once(()), tdo! { lift({ let l = l1.clone(); move || l.lock().unwrap().push("undo".into()) }); retry() });
         let k = lift(move || n.fetch_add(1, Ordering::SeqCst) + 1);
         lift({ let l = l2.clone(); move || l.lock().unwrap().push(format!("k={k}")) });
-        if k < 3 { undo::<()>() } else { pure(()) };
+        if k < 3 { undo::<()>() } else { once(()) };
         lift({ let l = l2.clone(); move || l.lock().unwrap().push("fin".into()) })
     };
     assert_eq!(keep_all(t).len(), 1);
@@ -298,9 +298,9 @@ fn the_same_thread_can_undo_and_retry_several_times() {
 fn undo_cut_deletes_the_registered_handlers() {
     let log: Log = Arc::default();
     let t = tdo! { [log]
-        on_undo(pure(()), push(&log, "viejo"));
+        on_undo(once(()), push(&log, "viejo"));
         undo_cut();
-        on_undo(pure(()), push(&log, "nuevo"));
+        on_undo(once(()), push(&log, "nuevo"));
         undo::<()>()
     };
     keep_all(t);
@@ -320,9 +320,9 @@ fn a_handler_gives_the_value_with_which_the_flow_resumes() {
     let log: Arc<Mutex<Vec<String>>> = Arc::default();
     let l = log.clone();
     let t = tdo! {
-        let r = on_back(pure("normal"), |()| tdo! { retry(); pure("del manejador") });
+        let r = on_back(once("normal"), |()| tdo! { retry(); once("del manejador") });
         lift({ let l = l.clone(); move || l.lock().unwrap().push(r.to_string()) });
-        if r == "normal" { undo::<()>() } else { pure(()) }
+        if r == "normal" { undo::<()>() } else { once(()) }
     };
     keep_all(t);
     assert_eq!(*log.lock().unwrap(), ["normal", "del manejador"]);

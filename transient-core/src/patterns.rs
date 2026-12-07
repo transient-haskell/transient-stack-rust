@@ -19,7 +19,7 @@ pub fn mclustered<A: Monoid + Loggable + Clone + Send + Sync + 'static>(proc: Cl
     loggedc(cdo! {
         [proc]
         let nodes = local(get_nodes());
-        nodes.into_iter().rev().fold(cpure(A::mempty()), |rest, node| clift2(|a: A, b: A| a.mappend(b), run_at(node, proc.clone()), rest))
+        nodes.into_iter().rev().fold(conce(A::mempty()), |rest, node| clift2(|a: A, b: A| a.mappend(b), run_at(node, proc.clone()), rest))
     })
 }
 
@@ -50,7 +50,7 @@ where
         let given = on_all(lift(|| Arc::new(std::sync::atomic::AtomicBool::new(false))));
         let r = explore_net_exclude(op.clone(), init.clone(), action.clone(), Vec::new());
         let before = local(lift({ let given = given.clone(); move || given.swap(true, std::sync::atomic::Ordering::SeqCst) }));
-        if before { cempty() } else { cpure(r.clone()) }
+        if before { cempty() } else { conce(r.clone()) }
     }
 }
 
@@ -80,7 +80,7 @@ where
 
 /// Runs `action` in all the nodes that can be discovered from this one and joins all the results with `mappend` (`exploreNet`)
 pub fn explore_net<A: Monoid + Loggable + Clone + Send + Sync + 'static>(action: Cloud<A>) -> Cloud<A> {
-    fold_net(|a: Cloud<A>, b: Cloud<A>| clift2(|x: A, y: A| x.mappend(y), a, b), cpure(A::mempty()), action)
+    fold_net(|a: Cloud<A>, b: Cloud<A>| clift2(|x: A, y: A| x.mappend(y), a, b), conce(A::mempty()), action)
 }
 
 /// Runs `action` in all the nodes that can be discovered from this one and gives the first result (`exploreNetUntil`)
@@ -117,10 +117,10 @@ where
                 [work]
                 let r = work.clone();
                 let _j = job();
-                cpure(r)
+                conce(r)
             })
         });
         let _s = sync_nodes(peers.clone());
-        cpure(aggregated)
+        conce(aggregated)
     }
 }

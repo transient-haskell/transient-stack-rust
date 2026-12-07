@@ -67,7 +67,7 @@ fn s3_try_restores_on_failure_and_sandbox_always() {
     let log = Log::default();
     let t = tdo! { [log]
         set_data("base".to_string());
-        try_(tdo! { set_data("cambiado".to_string()); empty() }) | pure(());
+        try_(tdo! { set_data("cambiado".to_string()); empty() }) | once(());
         let a = get_sdata::<String>();
         sandbox(set_data("dentro".to_string()));
         let b = get_sdata::<String>();
@@ -127,7 +127,7 @@ fn s5_the_mutable_index_is_shared_with_the_branches_and_the_pure_one_is_not() {
 fn o1_seq_right_runs_the_second_even_if_the_first_is_empty() {
     let log = Log::default();
     let t = tdo! { [log]
-        let r = seq_right(tdo! { say(&log, "a"); empty::<i32>() }, tdo! { say(&log, "b"); pure(2) });
+        let r = seq_right(tdo! { say(&log, "a"); empty::<i32>() }, tdo! { say(&log, "b"); once(2) });
         say(&log, format!("r {r}"))
     };
     keep_all(t);
@@ -156,7 +156,7 @@ fn o2_at_end_runs_mb_after_each_thread_of_ma_before_what_follows() {
 fn o2b_at_end_with_a_synchronous_ma_runs_mb_once() {
     let log = Log::default();
     let t = tdo! { [log]
-        let x = at_end(tdo! { say(&log, "ma"); pure(1) }, say(&log, "  mb"));
+        let x = at_end(tdo! { say(&log, "ma"); once(1) }, say(&log, "  mb"));
         say(&log, format!("x {x}"))
     };
     keep_all(t);
@@ -167,7 +167,7 @@ fn o2b_at_end_with_a_synchronous_ma_runs_mb_once() {
 fn o3_both_continues_with_each_result_in_this_thread() {
     let log = Log::default();
     let t = tdo! { [log]
-        let r = both(tdo! { say(&log, "uno"); pure(1) }, tdo! { say(&log, "dos"); pure(2) });
+        let r = both(tdo! { say(&log, "uno"); once(1) }, tdo! { say(&log, "dos"); once(2) });
         say(&log, format!("r {r}"))
     };
     assert_eq!(keep_all(t).len(), 2);
@@ -178,7 +178,7 @@ fn o3_both_continues_with_each_result_in_this_thread() {
 fn o3b_or_only_runs_the_second_when_the_first_gives_nothing() {
     let log = Log::default();
     let t = tdo! { [log]
-        let r = tdo! { say(&log, "uno"); pure(1) } | tdo! { say(&log, "dos"); pure(2) };
+        let r = tdo! { say(&log, "uno"); once(1) } | tdo! { say(&log, "dos"); once(2) };
         say(&log, format!("r {r}"))
     };
     assert_eq!(keep_all(t).len(), 1);
@@ -286,7 +286,7 @@ fn t3_on_wait_threads_does_not_wait_for_the_listeners() {
         lift(move || sleep(ms(x * 30)));
         say(&log, format!("work {x}"));
         let _r = read_evar(&ev);
-        pure(())
+        once(())
     };
     let r: Result<(), String> = keep_with(|| Cursor::new(""), t);
     assert_eq!(r, Ok(()));
@@ -300,7 +300,7 @@ fn oc_open_close_closes_when_the_threads_are_done() {
     let log = Log::default();
     let l = log.clone();
     let t = tdo! { [log]
-        let r = open_close(tdo! { say(&log, "  open"); pure(7) }, move |v| say(&l, format!("  close {v}")));
+        let r = open_close(tdo! { say(&log, "  open"); once(7) }, move |v| say(&l, format!("  close {v}")));
         let x = choose(vec![1u64, 2]);
         lift(move || sleep(ms(x * 30)));
         say(&log, format!("usa {:?}", (r, x)))
@@ -316,8 +316,8 @@ fn l1_local_back_restores_in_the_calling_thread_even_if_the_body_goes_on_in_anot
     let log = Log::default();
     let (l1, l2) = (log.clone(), log.clone());
     let t = tdo! { [l2]
-        on_undo(pure(()), say(&l1, "  outer"));
-        local_back::<(), ()>(tdo! { on_undo(pure(()), say(&l2, "  inner")); abduce() }) | undo::<()>()
+        on_undo(once(()), say(&l1, "  outer"));
+        local_back::<(), ()>(tdo! { on_undo(once(()), say(&l2, "  inner")); abduce() }) | undo::<()>()
     };
     assert_eq!(keep_all(t).len(), 1);
     assert_eq!(lines(&log), ["  outer"]);
@@ -353,7 +353,7 @@ fn label_state_shows_in_the_tree_of_threads() {
 // rest of the program runs with the previous limit, because `threads` is `t <*** restore`. Peak 1, as without addThreads.
 #[test]
 fn t1_add_threads_after_the_scope_of_threads_has_no_effect() {
-    let peak = peak_of(|| tdo! { let x = threads(1, choose(vec![1, 2, 3, 4])); add_threads(3); pure(x) });
+    let peak = peak_of(|| tdo! { let x = threads(1, choose(vec![1, 2, 3, 4])); add_threads(3); once(x) });
     assert_eq!(peak, 1);
 }
 

@@ -55,6 +55,26 @@ on with its output. It composes like any other term
 blocks inside (a synchronous call in an `async` block) holds a Tokio worker;
 such calls go in `async_`.
 
+#### Chaining: `and_then` or `tdo!` / `cdo!`
+
+`and_then` is `bind` as a method (`Trans::and_then`, `Cloud::and_then`, which calls `cbind`); `tdo!` / `cdo!` expand to the
+same chain. They are interchangeable.
+
+```rust
+fn read_order() -> Trans<i64>           { lift(|| 42) }
+fn charge(amount: i64) -> Trans<String> { lift(move || format!("charged {amount}")) }
+fn receipt(s: String) -> Trans<usize>   { once(s.len()) }
+
+let a = read_order().and_then(charge).and_then(receipt);   // result: Some(10)
+let b = tdo! { let amount = read_order(); let s = charge(amount); receipt(s) };   // the same
+```
+
+Rule for generating code: `and_then` when each result goes only to the next step (functions with a name can be passed
+as they are). The block when a value is used in several later steps: the steps are `Fn` closures that can run more than
+once, so with `and_then` the values that a nested closure uses have to be cloned by hand (rustc says "cannot move out
+of `x`, a captured variable in an `Fn` closure"), and the block clones them (the ones bound with `let`, and the ones
+listed at the start in `[name, data]`).
+
 ### 2.2. Additive modularity
 
 A feature is a function that returns `Cloud<()>`. Adding it to a node is one
@@ -244,9 +264,10 @@ Be honest about this. It builds more trust than any sales pitch.
   crash.
 - Your team refuses to use `tdo!` / `cdo!` macros and insists on the
   explicit verbosity of `Future`s.
-- You need exactly-once delivery guarantees across untrusted nodes. The
-  contract is at-least-once; effects that must not repeat have to be
-  idempotent.
+- You need delivery guarantees across untrusted nodes. Delivery is exactly
+  once between the nodes of a cluster (a `job` resends when the node it
+  waits for recovers), but the cluster trusts every node that holds the
+  cookie.
 - You need automatic service discovery, NAT traversal, or consensus. Those
   are written **on top** of Transient, not inside it.
 
@@ -279,9 +300,12 @@ will look for:
 
 ## 7. Honest status
 
-A young project. It has the tests of this repository (265, some of them
-killing and restarting nodes) and no production deployment experience yet.
-Before betting a project on it, try it with your own case. The nodes of a
+A recent port, not yet mature for production. It has the tests of this
+repository (265, some of them killing and restarting nodes) and no production
+deployment experience yet. It is ready for prototyping complex distributed
+systems and multi-user workflows — and, of course, anything less complex —
+with code that stays at the level of the user requirements. Before betting a
+production project on it, try it with your own case. The nodes of a
 cluster must trust each other (shared cookie, optionally TLS); there is no
 client certificate authentication and no permission system on the
 continuation points. It is made for a cluster of your own or a permissioned
@@ -294,3 +318,51 @@ one, not for an open network.
 | `transient-loggable` | Text form of the values that are stored and sent (`Loggable`). |
 | `transient-core` | Threads, continuations, state, backtracking, indeterminism, operators, distributed layer (`run_at`, `clustered`, `wormhole`, `teleport`, jobs, `collectc`, TCP nodes, optional TLS), HTTP/REST with `minput`, console, stored state. |
 | `axiom` | Widgets that run in the browser, drawn by Rust compiled to WASM, composing with the same operators. |
+
+## 9. In one thread, `|` is an if-then-else
+
+`|` is a merge because of threads. `a | b` runs `a` first, in the same thread, and runs `b` only if `a` gives no
+result in that thread: when `a` ends with `empty()`, or when it moves the rest of the computation to another thread
+(`abduce()`, `async_`, a `minput` that waits for its request...). If `a` gives a result in the same thread, `b` does not
+run at all. So in one thread, with `empty()` as "false", `|` is an if-then-else:
+
+```rust
+keep_all(once(1) | once(2));                    // [1]: `b` does not run
+keep_all(empty::<i32>() | once(2));             // [2]: the "else"
+keep_all(tdo! { abduce(); once(1) } | once(2)); // [2, 1]: `a` went to another thread, both run
+```
+
+A computation that gives `empty()` when it does not apply is a condition: `a | b` reads "`a`, or else `b`".
+
+To run both terms in one thread, in sequence, there is `branch()`: it is `abduce()` without a new thread. The rest of the
+computation runs right there, and when it ends the alternative runs, in the same thread:
+
+```rust
+keep_all(tdo! { branch(); once(1) } | once(2)); // [1, 2]: in sequence, in the same thread
+```
+
+Two uses of this:
+
+* **Parsers.** Each alternative is a rule tried on the same text: `a | b` tries `a`, and if it fails, `b`. The parse
+  primitives are atomic (one that fails does not advance), but a rule of several steps that fails in the middle leaves
+  the text consumed: `try_` puts the position back so that the next alternative sees the text intact.
+* **Processing options for one input, added without touching the previous ones.** Each option checks whether it
+  applies and gives `empty()` if not. A new option is one more `| option()`; the others do not change. If each option
+  is wrapped in `try_`, a new one that shares a prefix with an old one (`add all` and `add <n>`) needs no change in the
+  old one either. The "else" (an option that always applies) goes last.
+
+```rust
+fn add() -> Trans<String> { try_(tdo! { symbol("add "); let n = int(); once(format!("added {n}")) }) }
+fn del() -> Trans<String> { try_(tdo! { symbol("del "); let n = int(); once(format!("deleted {n}")) }) }
+fn list() -> Trans<String> { try_(tdo! { symbol("list"); once("listed".to_string()) }) }
+fn add_all() -> Trans<String> { try_(tdo! { symbol("add all"); once("added all".to_string()) }) } // added later
+fn unknown() -> Trans<String> { tdo! { let s = parse_string(); once(format!("unknown: {s}")) } }
+
+let commands = || add() | del() | list() | add_all() | unknown();
+keep_all(with_parse_string("add 3", commands()));   // ["added 3"]
+keep_all(with_parse_string("add all", commands())); // ["added all"]
+keep_all(with_parse_string("foo", commands()));     // ["unknown: foo"]
+```
+
+Without `try_` in `add`, `"add all"` gives `["unknown: all"]`: `add` consumed `"add "`, failed at `int()`, and the
+alternatives that follow saw only `"all"`.

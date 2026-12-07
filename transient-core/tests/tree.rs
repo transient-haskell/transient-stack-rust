@@ -26,16 +26,16 @@ fn ticks(every: u64) -> Trans<i32> {
 
 #[test]
 fn collect_gathers_the_results_of_all_the_threads() {
-    let a = tdo! { abduce(); pure(1) };
+    let a = tdo! { abduce(); once(1) };
     let b = tdo! { abduce(); lift(|| { sleep(ms(20)); 2 }) };
-    let t = tdo! { let v = collect(0, a | b); pure(sorted(v)) };
+    let t = tdo! { let v = collect(0, a | b); once(sorted(v)) };
     // the rest of the program goes on only once, with the list
     assert_eq!(keep_all(t), [vec![1, 2]]);
 }
 
 #[test]
 fn collect_n_stops_the_producer() {
-    let t = tdo! { let v = collect(3, ticks(5)); pure(v.len()) };
+    let t = tdo! { let v = collect(3, ticks(5)); once(v.len()) };
     // the list is delivered when 3 are gathered, and `keep_all` ends: the producer, which never ends, has been cancelled
     assert_eq!(keep_all(t), [3]);
 }
@@ -43,7 +43,7 @@ fn collect_n_stops_the_producer() {
 #[test]
 fn collect_for_stops_at_the_time() {
     let t0 = Instant::now();
-    let t = tdo! { let v = collect_for(0, Some(ms(100)), ticks(10)); pure(v.len()) };
+    let t = tdo! { let v = collect_for(0, Some(ms(100)), ticks(10)); once(v.len()) };
     let r = keep_all(t);
     assert!(t0.elapsed() >= ms(100));
     assert!(r[0] >= 3 && r[0] <= 12, "{r:?}");
@@ -51,8 +51,8 @@ fn collect_for_stops_at_the_time() {
 
 #[test]
 fn end_collect_ends_it_with_what_has_been_gathered() {
-    let events = tdo! { let i = ticks(10); if i == 3 { tdo! { end_collect(); pure(i) } } else { pure(i) } };
-    let t = tdo! { let v = collect(0, events); pure(sorted(v)) };
+    let events = tdo! { let i = ticks(10); if i == 3 { tdo! { end_collect(); once(i) } } else { once(i) } };
+    let t = tdo! { let v = collect(0, events); once(sorted(v)) };
     assert_eq!(keep_all(t), [vec![0, 1, 2]]);
 }
 

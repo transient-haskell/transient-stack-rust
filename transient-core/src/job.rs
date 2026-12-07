@@ -45,7 +45,7 @@ pub fn job_task<A: Loggable + Clone + Send + Sync + 'static>(x: Cloud<A>) -> Clo
             }
             Some(())
         }));
-        cpure(r)
+        conce(r)
     }
 }
 
@@ -55,7 +55,7 @@ fn job_with(scoped: bool, name: Option<String>) -> Cloud<()> {
         if let Some(prev) = ctx.get::<Job>() {
             job_remove(ctx, &prev);
         }
-        or(endpoint(name.clone()), pure(())).run(ctx)?;
+        or(endpoint(name.clone()), once(())).run(ctx)?;
         let this = ctx.get::<PrevClos>().expect("no job state").prev.clone();
         let node = ctx.get::<MyNode>().expect("job: use init_node").0.clone();
         let job = Job { closure: this, node, error: None, scoped };
@@ -172,7 +172,7 @@ fn launch_jobs_for_node(node: &Node) -> Trans<()> {
 /// `(abduce >> x >> empty) <|> return ()` logged: runs `x` aside and goes on (`forkCloud`)
 pub fn fork_cloud(x: Cloud<()>) -> Cloud<()> {
     let aside = cdo! { [x] local(abduce()); x; cempty() };
-    aside | cpure(())
+    aside | conce(())
 }
 
 // ---------------------------------------------------------------------------------------------------------------
@@ -276,7 +276,7 @@ fn collectc_inner<A: Loggable + serde::Serialize + serde::de::DeserializeOwned +
             }
             Some(())
         }));
-        cpure(r)
+        conce(r)
     }
 }
 
@@ -303,6 +303,6 @@ fn collected_branch<A: Clone + Send + Sync + 'static>(action: Cloud<A>, states: 
             });
             Some(())
         }));
-        cpure(r)
+        conce(r)
     }
 }

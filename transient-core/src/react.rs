@@ -128,7 +128,7 @@ where
             [id, fut]
             let x = react_id(true, &id, { let fut = fut.clone(); move |cb| sched::spawn_future({ let f = fut(); async move { cb(f.await) } }) }, || ());
             del_listener(&id);
-            pure(x)
+            once(x)
         }
         .run(ctx)
     })
@@ -173,7 +173,7 @@ where
                 return v;
             }
         });
-        or(changes, pure(first)).run(ctx)
+        or(changes, once(first)).run(ctx)
     })
 }
 

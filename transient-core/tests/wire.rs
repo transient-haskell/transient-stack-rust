@@ -34,3 +34,11 @@ fn a_collect_fragment_travels_as_an_array_of_paths() {
     assert!(text.ends_with(r#"["u//1//",["a//","b////c//"]]"#), "{text}");
     assert_eq!(decode(&text), Some(w));
 }
+
+/// What arrives from the network is not trusted: a message that is not well formed is not a message, and it does not panic
+#[test]
+fn a_malformed_message_is_not_decoded() {
+    for m in ["", "SMore", "SOther/1/0/2/0/[]", "SMore/1/0/2/0/[1]", "SMore/1/0/2/0/[[1]]", "SMore/1/0/2/0/{"] {
+        assert_eq!(decode(m), None, "{m}");
+    }
+}

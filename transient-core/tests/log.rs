@@ -17,7 +17,7 @@ fn prog(count: Arc<AtomicUsize>) -> Trans<i64> {
         let a = step(1);
         let b = step(20);
         let c = step(300);
-        pure(a + b + c)
+        once(a + b + c)
     }
 }
 
@@ -55,9 +55,9 @@ fn partial_log_resumes() {
 
 #[test]
 fn path_hash_golden() {
-    let mut t = logged(pure(0i64));
+    let mut t = logged(once(0i64));
     for _ in 0..11 {
-        t = tdo! { t; logged(pure(0i64)) };
+        t = tdo! { t; logged(once(0i64)) };
     }
     let mut ctx = Ctx::new();
     t.run(&mut ctx);
@@ -80,7 +80,7 @@ fn cloud_replays_like_trans() {
         let a = step(1);
         let b = step(20);
         let _ = on_all(lift(|| ()));
-        cpure(a + b)
+        conce(a + b)
     };
     let mut ctx = Ctx::new();
     assert_eq!(prog.run(&mut ctx), Some(21));

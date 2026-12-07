@@ -471,8 +471,12 @@ impl Drop for Closures {
 /// Written to a temporary file and renamed: a node killed while writing leaves the previous version
 fn write_atomically(file: &std::path::Path, text: &str) {
     let tmp = file.with_file_name(format!(".{}.tmp", file.file_name().unwrap().to_string_lossy()));
-    std::fs::write(&tmp, text).expect("write closure");
+    let f = std::fs::File::create(&tmp).expect("write closure");
+    std::io::Write::write_all(&mut &f, text.as_bytes()).expect("write closure");
+    f.sync_all().expect("write closure");
     std::fs::rename(tmp, file).expect("write closure");
+    // the rename is durable only when the directory is
+    std::fs::File::open(file.parent().expect("write closure")).and_then(|d| d.sync_all()).expect("write closure");
 }
 
 /// The closure table of the node; created the first time
@@ -493,12 +497,12 @@ pub fn get_closures() -> Trans<Arc<Closures>> {
 /// continuation points (`setLogFromFile`). The paths of a `Collect` are replayed one after the other, the oldest
 /// first, each one in this thread (`firstFragment`).
 fn set_log_from_file(logs: Vec<Fragment>) -> Trans<()> {
-    let Some((first, rest)) = logs.split_first() else { return pure(()) };
+    let Some((first, rest)) = logs.split_first() else { return once(()) };
     let rest = rest.to_vec();
     // a single path goes on in this same thread: a loop would run the whole replay in a copy of the state, and what the replay
     // registers (the `on_finish` of `teleport`) would never reach the thread that ends
     let paths = match first {
-        Fragment::Text(s) => pure(s.clone()),
+        Fragment::Text(s) => once(s.clone()),
         Fragment::Collect(ps) => for_(ps.iter().rev().cloned().collect::<Vec<_>>()),
     };
     tdo! {
@@ -595,7 +599,7 @@ fn take_message(adopt_session: bool, ev: EVar<Message>, key: String, m: Message)
 /// computation ends here (`empty`); in a replay it injects the next fragment of the log. To go on in normal
 /// execution, use `endpoint_here`.
 pub fn endpoint(name: Option<String>) -> Trans<()> {
-    endpoint_with(name, pure(()))
+    endpoint_with(name, once(()))
 }
 
 /// `endpoint`, running `on_subscribe` if this visit is the one that subscribes to the point: of the concurrent visits of

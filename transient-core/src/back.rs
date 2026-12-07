@@ -85,7 +85,7 @@ pub fn on_back1<B>(handler: impl Fn(B) -> Trans<()> + Send + Sync + 'static) -> 
 where
     B: Clone + Send + Sync + 'static,
 {
-    on_back(pure(()), handler)
+    on_back(once(()), handler)
 }
 
 /// Starts the backtracking of the reason `reason`: runs the handlers registered for the type `B`, the last
@@ -186,7 +186,7 @@ pub fn on_finish_with(abduce_thread: bool, f: impl Fn(&str) -> Trans<()> + Send 
     let f = Arc::new(f);
     tdo! {
         [f]
-        if abduce_thread { any_threads(abduce()) } else { pure(()) };
+        if abduce_thread { any_threads(abduce()) } else { once(()) };
         register_finish(f)
     }
 }

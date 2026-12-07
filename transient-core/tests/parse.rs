@@ -7,7 +7,7 @@ use transient_core::*;
 
 /// Runs `parser` over `input` and returns its result and what is left unparsed
 fn p<A: Clone + Send + Sync + 'static>(parser: Trans<A>, input: &str) -> Option<(A, String)> {
-    let t = with_parse_string(input, tdo! { let x = parser; let rest = not_parsed(); pure((x, rest)) });
+    let t = with_parse_string(input, tdo! { let x = parser; let rest = not_parsed(); once((x, rest)) });
     t.run(&mut Ctx::new())
 }
 
@@ -26,7 +26,7 @@ fn ps<A: Clone + Send + Sync + 'static>(parser: Trans<A>, chunks: &[&str]) -> Op
             Some(c) => StreamChunk::More(c),
         }
     };
-    let t = with_parse_stream(more, tdo! { let x = parser; let buf = get_parse_buffer(); pure((x, buf)) });
+    let t = with_parse_stream(more, tdo! { let x = parser; let buf = get_parse_buffer(); once((x, buf)) });
     t.run(&mut Ctx::new())
 }
 
@@ -169,10 +169,10 @@ fn the_applicative_in_serial_mode_sequences_the_parsers() {
     assert_eq!(p(pair(), "3,4rest"), some((3, 4), "rest"));
     assert_eq!(p(pair(), "3;4"), None);
     // the first fails: the second does not even start
-    let ab = lift2(|a, b| (a, b), t_char('x'), t_char('a')) | tdo! { let r = not_parsed(); pure(('-', r.chars().next().unwrap())) };
+    let ab = lift2(|a, b| (a, b), t_char('x'), t_char('a')) | tdo! { let r = not_parsed(); once(('-', r.chars().next().unwrap())) };
     assert_eq!(p(ab, "ab"), some(('-', 'a'), ""));
     // the second fails after consuming the first: the position is not restored
-    let ax = lift2(|a, b| (a, b), t_char('a'), t_char('x')) | tdo! { let r = not_parsed(); pure(('-', r.chars().next().unwrap())) };
+    let ax = lift2(|a, b| (a, b), t_char('a'), t_char('x')) | tdo! { let r = not_parsed(); once(('-', r.chars().next().unwrap())) };
     assert_eq!(p(ax, "ab"), some(('-', 'b'), ""));
 }
 
@@ -202,7 +202,7 @@ fn take_while_across_chunks() {
 
 #[test]
 fn one_byte_per_chunk() {
-    let t = tdo! { let a = int(); t_char(','); let b = int(); pure((a, b)) };
+    let t = tdo! { let a = int(); t_char(','); let b = int(); once((a, b)) };
     assert_eq!(ps(t, &["1", "2", ",", "3", "4"]), some((12, 34), ""));
 }
 
@@ -218,7 +218,7 @@ fn with_parse_string_restores_the_previous_input() {
         set_parse_string("fuera");
         let x = with_parse_string("dentro", t_take(3));
         let y = t_take(2);
-        pure((x, y))
+        once((x, y))
     };
     assert_eq!(t.run(&mut Ctx::new()), Some(("den".to_string(), "fu".to_string())));
 }

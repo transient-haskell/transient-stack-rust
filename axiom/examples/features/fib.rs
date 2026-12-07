@@ -18,7 +18,7 @@ pub fn feature() -> Cloud<()> {
                 println!("{r}");
                 std::thread::sleep(Duration::from_secs(1));
             }));
-            cpure(r)
+            conce(r)
         });
         local(render(raw_html(h2(r))))
     })

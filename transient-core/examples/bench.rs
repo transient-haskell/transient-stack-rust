@@ -101,24 +101,24 @@ fn main() {
     row("tdo! of 8 steps (Trans, run only)", 8, chain, None);
 
     // ------------------------------------------------------------------------------------------------
-    section("2. one step: pure / lift / bind / map");
-    let p = pure(1u64);
+    section("2. one step: once / lift / bind / map");
+    let p = once(1u64);
     let mut ctx = Ctx::new();
-    row("pure(1).run", 1, measure(2_000_000, || { black_box(p.run(&mut ctx)); }), None);
-    let b1 = tdo! { let x = pure(1u64); pure(x + 1) };
-    row("tdo!{ let x = pure(1); pure(x+1) }.run", 1, measure(2_000_000, || { black_box(b1.run(&mut ctx)); }), None);
-    let m1 = pure(1u64).map(|x| x + 1);
-    row("pure.map(|x| x+1).run", 1, measure(2_000_000, || { black_box(m1.run(&mut ctx)); }), None);
+    row("once(1).run", 1, measure(2_000_000, || { black_box(p.run(&mut ctx)); }), None);
+    let b1 = tdo! { let x = once(1u64); once(x + 1) };
+    row("tdo!{ let x = once(1); once(x+1) }.run", 1, measure(2_000_000, || { black_box(b1.run(&mut ctx)); }), None);
+    let m1 = once(1u64).map(|x| x + 1);
+    row("once.map(|x| x+1).run", 1, measure(2_000_000, || { black_box(m1.run(&mut ctx)); }), None);
 
     // ------------------------------------------------------------------------------------------------
     section("3. alternative and applicative, synchronous terms");
-    let o = or(pure(1u64), pure(2u64));
-    row("pure | pure  (first term gives a value)", 1, measure(1_000_000, || { black_box(o.run(&mut ctx)); }), None);
-    let o2 = or(empty::<u64>(), pure(2u64));
-    row("empty | pure (falls to the second)", 1, measure(1_000_000, || { black_box(o2.run(&mut ctx)); }), None);
-    let ap = lift2(|a: u64, b: u64| a + b, pure(1u64), pure(2u64));
+    let o = or(once(1u64), once(2u64));
+    row("once | once  (first term gives a value)", 1, measure(1_000_000, || { black_box(o.run(&mut ctx)); }), None);
+    let o2 = or(empty::<u64>(), once(2u64));
+    row("empty | once (falls to the second)", 1, measure(1_000_000, || { black_box(o2.run(&mut ctx)); }), None);
+    let ap = lift2(|a: u64, b: u64| a + b, once(1u64), once(2u64));
     let apc = measure(300_000, || { black_box(ap.run(&mut ctx)); });
-    row("lift2(+, pure, pure)  (a + b)", 1, apc, None);
+    row("lift2(+, once, once)  (a + b)", 1, apc, None);
 
     // ------------------------------------------------------------------------------------------------
     section("4. threads: abduce against std::thread::spawn");
@@ -137,8 +137,8 @@ fn main() {
 
     // ------------------------------------------------------------------------------------------------
     section("5. fixed cost of keep_all without threads");
-    let k = pure(1u64);
-    row("keep_all(pure(1))", 1, measure(50_000, || { black_box(keep_all(k.clone())); }), None);
+    let k = once(1u64);
+    row("keep_all(once(1))", 1, measure(50_000, || { black_box(keep_all(k.clone())); }), None);
 
     // ------------------------------------------------------------------------------------------------
     section("6. stream of 10 000 events (parallel) against a loop");

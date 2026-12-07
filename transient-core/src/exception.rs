@@ -137,7 +137,7 @@ pub fn on_exception<E>(handler: impl Fn(E) -> Trans<()> + Send + Sync + 'static)
 where
     E: Clone + Send + Sync + 'static,
 {
-    on_exception_with(pure(()), handler)
+    on_exception_with(once(()), handler)
 }
 
 /// Inside a handler: stops the backtracking and resumes forwards from the registration point (`continue`)
@@ -154,7 +154,7 @@ pub fn cut_exceptions() -> Trans<()> {
 pub fn local_exceptions<A: Send + 'static>(w: Trans<A>) -> Trans<A> {
     tdo! {
         let r = local_back::<A, SomeException>(w).map(Taken::new);
-        on_exception(|_: SomeException| pure(()));
+        on_exception(|_: SomeException| once(()));
         Trans::new(move |_| r.take())
     }
 }

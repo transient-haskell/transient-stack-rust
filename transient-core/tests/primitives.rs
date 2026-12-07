@@ -10,14 +10,14 @@ fn sorted<A: Ord>(mut v: Vec<A>) -> Vec<A> {
 // Core.hs:970:  keep' $ (abduce >> return "hello") <|> return "world"   ==>  ["world","hello"]
 #[test]
 fn abduce_looks_empty_to_the_alternative() {
-    let t = tdo! { abduce(); pure("hello") } | pure("world");
+    let t = tdo! { abduce(); once("hello") } | once("world");
     assert_eq!(sorted(keep_all(t)), ["hello", "world"]);
 }
 
 // Core.hs:962:  keep' $ sync (abduce >> empty) <|> return "hello"   ==>  ["hello"]   (here without sync)
 #[test]
 fn alternative_runs_after_abduce_empty() {
-    let t = tdo! { abduce(); empty::<&str>() } | pure("hello");
+    let t = tdo! { abduce(); empty::<&str>() } | once("hello");
     assert_eq!(keep_all(t), ["hello"]);
 }
 
@@ -37,15 +37,15 @@ fn nested_abduce_runs_the_rest_once() {
 
 #[test]
 fn applicative_synchronous_terms() {
-    assert_eq!(keep_all(pure(1) + pure(2)), [3]);
+    assert_eq!(keep_all(once(1) + once(2)), [3]);
 }
 
 #[test]
 fn applicative_parallel_terms_give_the_result() {
     // if both finish at the same time the result may come out twice (as in Haskell), but it never goes missing or differs
     for _ in 0..200 {
-        let a = tdo! { abduce(); pure(1) };
-        let b = tdo! { abduce(); pure(2) };
+        let a = tdo! { abduce(); once(1) };
+        let b = tdo! { abduce(); once(2) };
         let r = keep_all(a + b);
         assert!((1..=2).contains(&r.len()) && r.iter().all(|&x| x == 3), "{r:?}");
     }
@@ -55,15 +55,15 @@ fn applicative_parallel_terms_give_the_result() {
 #[test]
 fn applicative_parallel_terms_with_different_speed_give_one_result() {
     let slow = tdo! { abduce(); lift(|| { std::thread::sleep(std::time::Duration::from_millis(20)); 1 }) };
-    let fast = tdo! { abduce(); pure(2) };
+    let fast = tdo! { abduce(); once(2) };
     assert_eq!(keep_all(slow + fast), [3]);
 }
 
 #[test]
 fn applicative_operators_compose() {
-    let a = tdo! { abduce(); pure(1) };
-    let b = tdo! { abduce(); pure(2) };
-    let c = pure(10);
+    let a = tdo! { abduce(); once(1) };
+    let b = tdo! { abduce(); once(2) };
+    let c = once(10);
     assert_eq!(keep_all(a + b + c), [13]);
 }
 
@@ -72,12 +72,12 @@ fn applicative_operators_compose() {
 fn if_else_and_match_inside_tdo() {
     let t = |n: i32| {
         tdo! {
-            let x = tdo! { abduce(); pure(n) };
-            let size = if x > 3 { pure("big") } else { pure("small") };
-            if x % 2 == 0 { pure(()) } else { lift(|| ()) };
+            let x = tdo! { abduce(); once(n) };
+            let size = if x > 3 { once("big") } else { once("small") };
+            if x % 2 == 0 { once(()) } else { lift(|| ()) };
             match size {
-                "big" => pure(x * 10),
-                _ => pure(x),
+                "big" => once(x * 10),
+                _ => once(x),
             }
         }
     };
@@ -111,7 +111,7 @@ fn threads_zero_runs_the_task_in_the_current_thread() {
 // (without threads 0 the order depends on who arrives first, as in Core.hs:970)
 #[test]
 fn threads_zero_abduce_is_synchronous() {
-    let t = threads(0, tdo! { abduce(); pure("hello") }) | pure("world");
+    let t = threads(0, tdo! { abduce(); once("hello") }) | once("world");
     assert_eq!(keep_all(t), ["hello", "world"]);
 }
 
@@ -204,7 +204,7 @@ fn fork_runs_in_parallel_and_continues() {
     let n = Arc::new(AtomicUsize::new(0));
     let t = tdo! { [n]
         fork(lift({ let n = n.clone(); move || { thread::sleep(Duration::from_millis(20)); n.fetch_add(1, Ordering::SeqCst); } }));
-        pure("sigue")
+        once("sigue")
     };
     assert_eq!(keep_all(t), ["sigue"]);
     assert_eq!(n.load(Ordering::SeqCst), 1);      // keep_all waits for the thread of the fork
@@ -242,14 +242,14 @@ fn option_stays_active_and_runs_the_rest_each_time() {
     let t = tdo! { [c]
         option("inc", "add one");
         let n = lift(move || c.fetch_add(1, Ordering::SeqCst) + 1);
-        if n == 3 { exit(n) } else { pure(()) }
+        if n == 3 { exit(n) } else { once(()) }
     };
     assert_eq!(keep_with(console("inc inc inc\n"), t), Ok(3usize));
 }
 
 #[test]
 fn nothing_left_to_happen_ends_keep() {
-    assert_eq!(keep_with(console(""), pure(())), Err::<(), String>("No threads left".to_string()));
+    assert_eq!(keep_with(console(""), once(())), Err::<(), String>("No threads left".to_string()));
 }
 
 #[test]
@@ -334,4 +334,13 @@ fn the_forms_of_the_command_line_give_the_same_node() {
         let node: Result<Node, String> = keep_args_with(&args, || std::io::Cursor::new(""), tdo! { let n = get_node_params(); exit(n); empty::<()>() });
         assert_eq!(node, Ok(create_node("localhost", 9051)), "{form:?}");
     }
+}
+
+/// `branch` is `abduce` without a new thread: the rest runs first and then the alternative, both in the same thread
+#[test]
+fn branch_runs_the_rest_and_then_the_alternative_in_the_same_thread() {
+    let id = || std::thread::current().id();
+    let r = keep_all(tdo! { branch(); lift(move || (1, id())) } | lift(move || (2, id())));
+    assert_eq!(r.iter().map(|x| x.0).collect::<Vec<_>>(), vec![1, 2]);
+    assert_eq!(r[0].1, r[1].1);
 }

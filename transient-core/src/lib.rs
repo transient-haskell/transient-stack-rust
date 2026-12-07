@@ -332,7 +332,7 @@ impl<A: Send + 'static> Trans<A> {
     /// ```
     /// use transient_core::*;
     ///
-    /// let t = pure(2).and_then(|a| pure(3).map(move |b| a + b));
+    /// let t = once(2).and_then(|a| once(3).map(move |b| a + b));
     /// assert_eq!(t.run(&mut Ctx::new()), Some(5));
     /// ```
     pub fn and_then<B: Send + 'static>(self, f: impl Fn(A) -> Trans<B> + Send + Sync + 'static) -> Trans<B> {
@@ -343,7 +343,7 @@ impl<A: Send + 'static> Trans<A> {
         let f = Arc::new(f);
         let k: Cont = {
             let f = f.clone();
-            Arc::new(move |d: Dyn| once(Box::new(f(*d.downcast::<A>().unwrap())) as Dyn))
+            Arc::new(move |d: Dyn| take_once(Box::new(f(*d.downcast::<A>().unwrap())) as Dyn))
         };
         Trans::new(move |ctx| {
             ctx.fcomp = ctx.fcomp.push(k.clone());
@@ -354,7 +354,7 @@ impl<A: Send + 'static> Trans<A> {
     }
 }
 
-pub fn pure<A: Clone + Send + Sync + 'static>(a: A) -> Trans<A> {
+pub fn once<A: Clone + Send + Sync + 'static>(a: A) -> Trans<A> {
     Trans::new(move |_| Some(a.clone()))
 }
 
@@ -372,7 +372,7 @@ pub fn lift<A: Send + 'static>(f: impl Fn() -> A + Send + Sync + 'static) -> Tra
 }
 
 /// A computation that gives its value only once: the continuations run once for each value they receive
-fn once<A: Send + 'static>(a: A) -> Trans<A> {
+fn take_once<A: Send + 'static>(a: A) -> Trans<A> {
     let a = Mutex::new(Some(a));
     Trans::new(move |_| a.lock().unwrap().take())
 }
@@ -540,6 +540,16 @@ pub fn abduce() -> Trans<()> {
     })
 }
 
+/// Like `abduce`, but without a new thread: the rest of the computation runs here, and when it ends the alternative runs,
+/// in the same thread (`branch`). `tdo! { branch(); a } | b` runs `a` and then `b`, in sequence; with `abduce` they would
+/// run in parallel.
+pub fn branch() -> Trans<()> {
+    Trans::new(|ctx| {
+        run_cont_loop(ctx, Box::new(()));
+        None
+    })
+}
+
 /// Sets the maximum number of threads that can be created inside `t`. With 0, the tasks start in the current thread.
 /// The limit applies only to `t`: the rest of the program, including what runs in the threads that `t` launches, goes back
 /// to the previous limit (`threads` is `t <*** restore`).
@@ -650,7 +660,7 @@ pub fn fork(p: Trans<()>) -> Trans<()> {
         p;
         empty()
     };
-    or(branch, pure(()))
+    or(branch, once(()))
 }
 
 // ---------------------------------------------------------------------------------------------------------------
@@ -973,9 +983,9 @@ macro_rules! __do {
 /// use transient_core::*;
 ///
 /// let t = tdo! {
-///     let a = pure(2);
-///     let b = pure(3);
-///     pure(a + b)
+///     let a = once(2);
+///     let b = once(3);
+///     once(a + b)
 /// };
 /// assert_eq!(t.run(&mut Ctx::new()), Some(5));
 /// ```
@@ -992,8 +1002,8 @@ macro_rules! __do {
 ///   let greeting = String::from("hello");
 ///   let t = tdo! {
 ///       [greeting]
-///       let name = pure("Ana".to_string());
-///       pure(format!("{greeting} {name}"))
+///       let name = once("Ana".to_string());
+///       once(format!("{greeting} {name}"))
 ///   };
 ///   assert_eq!(t.run(&mut Ctx::new()), Some("hello Ana".to_string()));
 ///   ```
@@ -1006,7 +1016,7 @@ macro_rules! __do {
 ///
 ///   struct Token(u32); // not `Clone`
 ///   fn spend(t: Token) -> Trans<u32> {
-///       pure(t.0 * 2)
+///       once(t.0 * 2)
 ///   }
 ///
 ///   let t = tdo! {
@@ -1025,8 +1035,8 @@ macro_rules! __do {
 ///   use transient_core::*;
 ///
 ///   let t = tdo! {
-///       let n = pure(4);
-///       if n > 3 { pure("big") } else { pure("small") }
+///       let n = once(4);
+///       if n > 3 { once("big") } else { once("small") }
 ///   };
 ///   assert_eq!(t.run(&mut Ctx::new()), Some("big"));
 ///   ```
@@ -1045,7 +1055,7 @@ macro_rules! tdo {
 /// let program = cdo! {
 ///     let a = local(lift(|| 1i64));
 ///     let b = local(lift(|| 20i64));
-///     cpure(a + b)
+///     conce(a + b)
 /// };
 /// // a step that is not logged does not compile here: `lift(..)` is a `Trans`, not a `Cloud`
 /// assert_eq!(program.run(&mut Ctx::new()), Some(21));

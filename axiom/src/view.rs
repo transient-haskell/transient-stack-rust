@@ -286,7 +286,7 @@ pub fn raw_html(v: Perch) -> Widget<()> {
 
 /// A value that is not a widget, to compose with them (`return`)
 pub fn wpure<A: Clone + Send + Sync + 'static>(a: A) -> Widget<A> {
-    Widget(pure(a))
+    Widget(once(a))
 }
 
 // ---------------------------------------------------------------------------------------------------------------
@@ -458,7 +458,7 @@ pub fn raise_event<A: Clone + Send + Sync + 'static>(w: Widget<A>, event: Browse
             let r = wr;
             // its rendering is already in the page
             del_data::<Perch>();
-            pure(r)
+            once(r)
         };
         let from_page: Arc<dyn Fn(web_sys::Event) + Send + Sync> = Arc::new(move |e| {
             if let Some(h) = handler.lock().unwrap().clone() {
@@ -638,7 +638,7 @@ pub fn wbutton<A: Clone + Send + Sync + 'static>(x: A, label: &str) -> Widget<A>
         [x, label]
         let id = new_elem_id();
         pass(perch::input().attr("type", "submit").attr("id", &id).attr("value", &label), BrowserEvent::OnClick).0;
-        pure(x)
+        once(x)
     })
 }
 
@@ -648,7 +648,7 @@ pub fn wlink<A: Display + Clone + Send + Sync + 'static>(x: A, content: Perch) -
         [x, content]
         pass(a(content.clone()).attr("href", "#"), BrowserEvent::OnClick).0;
         record_path(x.to_string());
-        pure(x)
+        once(x)
     })
 }
 
@@ -957,7 +957,7 @@ pub fn redraw<A: Clone + Send + Sync + 'static>(selector: &str, w: Widget<A>) ->
         let path = Trans::new(|ctx| Some(get_data::<Path>().run(ctx)?.map_or_else(|| Path(Vec::new()), |p| (*p).clone())));
         let r = render(at(&selector, UpdateMethod::Insert, w.clone()));
         set_data(path);
-        redraw(&selector, w.clone()) | pure(r)
+        redraw(&selector, w.clone()) | once(r)
     }
 }
 

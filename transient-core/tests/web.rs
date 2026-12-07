@@ -270,6 +270,14 @@ fn the_node_serves_the_files_of_its_static_directory() {
     assert!(page.starts_with("HTTP/1.0 200 OK\r\nContent-Type: text/html\r\nConnection: close\r\nContent-Length: 14\r\n"), "{page:?}");
     assert!(page.ends_with("\r\n\r\n<h1>hello</h1>"), "{page:?}");
     assert_eq!(get(port, "index.html", None, 500), page);
+    // the cluster cookie is a secret of the nodes: a static file does not carry it
+    assert!(!page.contains("Set-Cookie"), "{page:?}");
+    // a request that announces a body larger than the node accepts is dropped, and the node goes on serving
+    let mut big = std::net::TcpStream::connect(("127.0.0.1", port)).unwrap();
+    big.write_all(b"POST /x HTTP/1.1\r\nContent-Length: 99999999999\r\n\r\n").unwrap();
+    let mut rest = String::new();
+    let _ = big.read_to_string(&mut rest);
+    assert_eq!(get(port, "index.html", None, 500), page);
     let css = get(port, "file/style.css", None, 500);
     assert!(css.contains("Content-Type: text/css") && css.ends_with("body{}"), "{css:?}");
     // what is not there, and what is outside of `static`, is not served

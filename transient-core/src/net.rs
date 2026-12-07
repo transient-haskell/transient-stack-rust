@@ -59,10 +59,10 @@ pub fn decode(s: &str) -> Option<Wire> {
     let logs = frags
         .into_iter()
         .map(|v| match v {
-            serde_json::Value::Array(ts) => Fragment::Collect(ts.into_iter().map(|t| t.as_str().unwrap().to_string()).collect()),
-            v => Fragment::Text(v.as_str().unwrap().to_string()),
+            serde_json::Value::Array(ts) => Some(Fragment::Collect(ts.iter().map(|t| t.as_str().map(String::from)).collect::<Option<_>>()?)),
+            v => Some(Fragment::Text(v.as_str()?.to_string())),
         })
-        .collect();
+        .collect::<Option<_>>()?;
     Some(Wire { last, clos_to: clos_to.into(), sess_to: sess_to.into(), clos_from: clos_from.into(), sess_from: sess_from.into(), logs })
 }
 
@@ -75,14 +75,20 @@ pub fn msend(conn: &Connection, body: &str) {
     match kind {
         Some(ConnKind::Net(s)) => {
             let mut s = s.lock().unwrap();
-            s.write_all(format!("{}{}", body.len(), body).as_bytes()).expect("msend: connection broken");
+            s.write_all(format!("{}{}", body.len(), body).as_bytes()).unwrap_or_else(|e| broken(conn, e));
         }
         Some(ConnKind::Http(s)) => s.send(conn.id, body),
-        Some(ConnKind::WebSocket(s)) => ws::write_text(&mut *s.lock().unwrap(), body).expect("msend: connection broken"),
+        Some(ConnKind::WebSocket(s)) => ws::write_text(&mut *s.lock().unwrap(), body).unwrap_or_else(|e| broken(conn, e)),
         Some(ConnKind::Web2Node(id)) => browser_send(id, body),
         Some(ConnKind::Self_) => {}
         None => panic!("msend out of connection context: use wormhole to connect"),
     }
+}
+
+/// A send on a connection that is broken is a `ConnectionError`, which the program handles with `on_exception`
+fn broken(conn: &Connection, e: std::io::Error) -> ! {
+    let node = conn.remote_node.lock().unwrap().clone().unwrap_or(Node { host: String::new(), port: 0 });
+    throw(ConnectionError { msg: format!("connection broken: {e}"), node })
 }
 
 #[cfg(target_arch = "wasm32")]
@@ -108,6 +114,9 @@ fn read_ready<A>(stream: &Stream, read: impl FnOnce() -> A) -> A {
     }
 }
 
+/// The largest message, body or frame that is read from a connection: what a peer announces is not trusted to allocate memory
+pub(crate) const MAX_MESSAGE: usize = 16 << 20;
+
 type Reader = Arc<Mutex<BufReader<Stream>>>;
 
 /// The next message, or `None` if the connection was closed
@@ -120,6 +129,9 @@ fn read_frame(r: &Reader) -> Option<String> {
             return None;
         }
         let n = buf.iter().take_while(|b| b.is_ascii_digit()).count();
+        if len.len() + n > 10 {
+            return None;
+        }
         len.push_str(std::str::from_utf8(&buf[..n]).unwrap());
         let all = n == buf.len();
         r.consume(n);
@@ -127,9 +139,9 @@ fn read_frame(r: &Reader) -> Option<String> {
             break;
         }
     }
-    let mut body = vec![0u8; len.parse().expect("malformed data received: Int expected")];
+    let mut body = vec![0u8; len.parse().ok().filter(|n| *n <= MAX_MESSAGE)?];
     r.read_exact(&mut body).ok()?;
-    Some(String::from_utf8(body).expect("mread: message is not UTF-8"))
+    String::from_utf8(body).ok()
 }
 
 /// The cookie that the nodes of a cluster share to accept each other's connections (`rcookie`). It is set with the console
@@ -137,11 +149,6 @@ fn read_frame(r: &Reader) -> Option<String> {
 fn cluster_cookie() -> &'static Mutex<String> {
     static C: std::sync::OnceLock<Mutex<String>> = std::sync::OnceLock::new();
     C.get_or_init(|| Mutex::new("cookie1".into()))
-}
-
-/// The cookie of the cluster now
-pub(crate) fn cluster_cookie_now() -> String {
-    cluster_cookie().lock().unwrap().clone()
 }
 
 pub fn set_cluster_cookie(cookie: &str) {
@@ -175,7 +182,7 @@ pub(crate) fn process_message(ctx: &mut Ctx, w: Wire) {
     let w = match jump {
         Some((source, new_session)) => {
             let source_key = k_local_clos(&source, &w.clos_to);
-            let cl = table.read(&source_key).unwrap_or_else(|| panic!("request received for non existent closure {source_key}"));
+            let Some(cl) = table.read(&source_key) else { return };
             table.write(k_local_clos(&new_session, &w.clos_to), LocalClosure { session: new_session.clone(), source: Some(source_key), ..cl.clone() });
             if let Some(p) = ctx.get::<PrevClos>() {
                 ctx.set(PrevClos { prev: cl.prev.clone(), ..(*p).clone() });
@@ -193,12 +200,13 @@ pub(crate) fn process_message(ctx: &mut Ctx, w: Wire) {
         }
         return;
     }
-    let lc = table.read(&key).unwrap_or_else(|| panic!("request received for non existent closure {key}"));
+    // a message for a closure that does not exist (it was consumed, or the name is invented) is dropped
+    let Some(lc) = table.read(&key) else { return };
     // a closure that is not alive (the node was restarted) is reached from the nearest one that is, replaying the
     // log of the closures in between
     let (mut logs, target) = if lc.live { (Vec::new(), lc) } else { get_closure_log(&table, &w.sess_to, &w.clos_to) };
     logs.extend(w.logs);
-    let ev = target.evar.unwrap_or_else(|| panic!("NO EVAR IN CLOSURE {key}"));
+    let Some(ev) = target.evar else { return };
     ev.write(Message {
         last: w.last,
         logs,
@@ -236,7 +244,7 @@ fn read_messages(reader: Reader, conn: Connection, pool: Option<Arc<Pool>>) -> T
 fn process_frame(sd: StreamData<String>) -> Trans<()> {
     Trans::new(move |ctx| {
         let (StreamData::More(body) | StreamData::Last(body)) = &sd else { return None };
-        let w = decode(body).unwrap_or_else(|| panic!("mread: BAD MESSAGE: error deserializing {body}"));
+        let w = decode(body)?;
         process_message(ctx, w);
         None
     })
@@ -250,10 +258,13 @@ fn open_socket(my: &Node, node: &Node) -> Stream {
         .unwrap_or_else(|e| throw(ConnectionError { msg: format!("no connection: {e}"), node: node.clone() }));
     let mut stream = Stream::connect(tcp, &node.host)
         .unwrap_or_else(|e| throw(ConnectionError { msg: format!("no secure connection: {e}"), node: node.clone() }));
-    stream.write_all(handshake_line(my).as_bytes()).unwrap();
+    let refused = |msg: String| -> ! { throw(ConnectionError { msg, node: node.clone() }) };
+    stream.write_all(handshake_line(my).as_bytes()).unwrap_or_else(|e| refused(format!("handshake: {e}")));
     let mut ok = [0u8; 2];
-    stream.read_exact(&mut ok).unwrap();
-    assert_eq!(&ok, b"OK", "connection refused by {node:?}");
+    stream.read_exact(&mut ok).unwrap_or_else(|e| refused(format!("handshake: {e}")));
+    if &ok != b"OK" {
+        refused("connection refused".into());
+    }
     stream
     })
 }
@@ -363,19 +374,19 @@ fn serve_connection(stream: Arc<Mutex<Option<TcpStream>>>) -> Trans<()> {
         let their_cookie = line.split_whitespace().nth(1).unwrap_or("").to_string();
         if their_cookie != *cluster_cookie().lock().unwrap() {
             let _ = (&stream).write_all(b"NOK");
-            panic!("connection attempt with bad cookie");
+            return None;
         }
         loop {
             line.clear();
             read_ready(&stream, || reader.read_line(&mut line)).ok()?;
             match line.trim_end().split_once(": ") {
                 Some(("Host", h)) => host = h.into(),
-                Some(("Port", p)) => port = p.parse().expect("port"),
+                Some(("Port", p)) => port = p.parse().ok()?,
                 _ if line.trim().is_empty() => break,
                 _ => {}
             }
         }
-        (&stream).write_all(b"OK").unwrap();
+        (&stream).write_all(b"OK").ok()?;
         let my = ctx.get::<MyNode>().expect("listen: use init_node").0.clone();
         let conn = Connection {
             id: gen_new_id(),
@@ -509,13 +520,6 @@ fn handle_request(ctx: &mut Ctx, stream: Arc<HttpSock>, req: HttpRequest) {
     ctx.set(conn);
     ctx.set(head);
     stream.start_response(request, closing);
-    // the response is ended by the first output of the computation that responds, when no thread of it is running (see
-    // `minput`). A request that produces no output takes no charge of it: it is ended when no thread remains in the
-    // computation of the request
-    on_finish_with(false, move |_| {
-        let sock = stream.clone();
-        lift(move || sock.end_response(request, ResponseState::Unanswered))
-    })
-    .run(ctx);
+    // the response is open until the computation that serves the request ends it (see `end_with_response`)
     process_message(ctx, Wire { last: false, clos_to, sess_to, clos_from, sess_from, logs: vec![Fragment::text(rest)] });
 }

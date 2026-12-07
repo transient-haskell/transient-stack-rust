@@ -27,6 +27,10 @@ impl<A: Send + 'static> Cloud<A> {
             empty::<B>()
         })
     }
+    /// `self >>= f`: `cbind(self, f)` as a method. `cdo!` expands to the same chain
+    pub fn and_then<B: Send + 'static>(self, f: impl Fn(A) -> Cloud<B> + Send + Sync + 'static) -> Cloud<B> {
+        cbind(self, f)
+    }
     /// `fmap`
     pub fn map<B: Send + 'static>(self, f: impl Fn(A) -> B + Send + Sync + 'static) -> Cloud<B> {
         Cloud(self.0.map(f))
@@ -83,8 +87,8 @@ fn preserve_path_on() -> Trans<()> {
     })
 }
 
-pub fn cpure<A: Clone + Send + Sync + 'static>(a: A) -> Cloud<A> {
-    Cloud(pure(a))
+pub fn conce<A: Clone + Send + Sync + 'static>(a: A) -> Cloud<A> {
+    Cloud(once(a))
 }
 
 pub fn cempty<A: Send + 'static>() -> Cloud<A> {

@@ -86,7 +86,7 @@ fn collect_back_demo() -> Cloud<()> {
     cdo! {
         let _r = collectc(2, 0, cdo! {
             let x = minput::<String, _>("test", "enter string");
-            on_all(on_undo(pure(x.clone()), { let x = x.clone(); lift(move || { println!("UNDO {x}"); x.clone() }) }))
+            on_all(on_undo(once(x.clone()), { let x = x.clone(); lift(move || { println!("UNDO {x}"); x.clone() }) }))
         });
         on_all(undo::<()>())
     }
@@ -216,7 +216,7 @@ fn enter_bid(auction: String, price: i64, bidder: String) -> Cloud<(String, i64)
         } else {
             cdo! {
                 local(lift({ let (auction, bidder) = (auction.clone(), bidder.clone()); move || put_mailbox_key(auction.clone(), AuctionEvent::Bid(bidder.clone(), amount)) }));
-                cpure((bidder.clone(), amount))
+                conce((bidder.clone(), amount))
             }
         }
     }

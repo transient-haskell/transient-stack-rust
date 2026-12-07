@@ -60,7 +60,7 @@ fn x2_one_registration_catches_every_thread_every_time() {
     let branch = |log: Log, i: u32| {
         tdo! { [log]
             abduce();
-            if i != 1 { thr(Boom(i.to_string())) } else { pure(()) };
+            if i != 1 { thr(Boom(i.to_string())) } else { once(()) };
             say(&log, format!("ok {i}"))
         }
     };
@@ -84,7 +84,7 @@ fn x2b_a_stream_of_events_fires_the_same_registration_again_and_again() {
     let t = tdo! { [events]
         on_exception(move |e: Boom| say(&l, format!("caught {}", e.0)));
         let ev = events;
-        if let StreamData::More(i) = ev { thr(Boom(i.to_string())) } else { pure(()) }
+        if let StreamData::More(i) = ev { thr(Boom(i.to_string())) } else { once(()) }
     };
     keep_all(t);
     assert_eq!(sorted(lines(&log)), ["caught 1", "caught 2", "caught 3", "caught 4", "caught 5"]);
@@ -124,7 +124,7 @@ fn x5_continue_resumes_forward_from_the_point_of_registration() {
         on_exception(move |_: Boom| tdo! { say(&l, "handler"); continue_() });
         let k = lift(move || n.fetch_add(1, Ordering::SeqCst) + 1);
         say(&log, format!("k={k}"));
-        if k == 1 { thr(boom("x")) } else { pure(()) };
+        if k == 1 { thr(boom("x")) } else { once(()) };
         say(&log, "fin")
     };
     assert_eq!(keep_all(t).len(), 1);
@@ -137,7 +137,7 @@ fn x5_continue_resumes_forward_from_the_point_of_registration() {
 fn x6_catcht_catches_a_throw_inside_its_first_argument() {
     let log = Log::default();
     let t = tdo! { [log]
-        let r = catcht(tdo! { thr(boom("in mx")); pure("no".to_string()) }, |e: Boom| pure(format!("recuperado {}", e.0)));
+        let r = catcht(tdo! { thr(boom("in mx")); once("no".to_string()) }, |e: Boom| once(format!("recuperado {}", e.0)));
         say(&log, r.clone())
     };
     assert_eq!(keep_all(t).len(), 1);
@@ -148,7 +148,7 @@ fn x6_catcht_catches_a_throw_inside_its_first_argument() {
 fn x6b_catcht_without_an_exception_gives_the_value() {
     let log = Log::default();
     let t = tdo! { [log]
-        let r = catcht(pure("normal".to_string()), |_: Boom| pure("no".to_string()));
+        let r = catcht(once("normal".to_string()), |_: Boom| once("no".to_string()));
         say(&log, r.clone())
     };
     assert_eq!(keep_all(t).len(), 1);
@@ -159,7 +159,7 @@ fn x6b_catcht_without_an_exception_gives_the_value() {
 fn x6c_catcht_catches_it_also_when_it_is_not_the_first_statement() {
     let log = Log::default();
     let t = tdo! { [log]
-        let r = catcht(tdo! { say(&log, "dentro"); thr(boom("x")); pure("no".to_string()) }, |_: Boom| pure("recuperado".to_string()));
+        let r = catcht(tdo! { say(&log, "dentro"); thr(boom("x")); once("no".to_string()) }, |_: Boom| once("recuperado".to_string()));
         say(&log, r.clone())
     };
     assert_eq!(keep_all(t).len(), 1);
@@ -170,7 +170,7 @@ fn x6c_catcht_catches_it_also_when_it_is_not_the_first_statement() {
 fn x6f_catcht_catches_a_panic_too() {
     let log = Log::default();
     let t = tdo! { [log]
-        let r = catcht(tdo! { lift(|| -> () { panic!("pura") }); pure("no".to_string()) }, |e: Panic| pure(format!("recuperado {}", e.0)));
+        let r = catcht(tdo! { lift(|| -> () { panic!("pura") }); once("no".to_string()) }, |e: Panic| once(format!("recuperado {}", e.0)));
         say(&log, r.clone())
     };
     keep_all(t);
@@ -184,8 +184,8 @@ fn x6g_while_exception_repeats_until_it_works() {
     let l = log.clone();
     let attempt = tdo! { [n]
         let k = lift(move || n.fetch_add(1, Ordering::SeqCst) + 1);
-        if k < 3 { thr(Boom(k.to_string())) } else { pure(()) };
-        pure(k)
+        if k < 3 { thr(Boom(k.to_string())) } else { once(()) };
+        once(k)
     };
     let t = tdo! { [log]
         let k = while_exception(attempt, move |e: Boom| say(&l, format!("fallo {}", e.0)));
@@ -199,7 +199,7 @@ fn x6g_while_exception_repeats_until_it_works() {
 fn x6d_catcht_does_not_cover_what_comes_after_it() {
     let log = Log::default();
     let t = tdo! { [log]
-        let r = catcht(pure("mx".to_string()), |_: Boom| pure("recuperado".to_string()));
+        let r = catcht(once("mx".to_string()), |_: Boom| once("recuperado".to_string()));
         say(&log, r.clone());
         thr(boom("despues"))
     };
@@ -213,7 +213,7 @@ fn x6e_catcht_catches_a_throwt_inside_its_first_argument() {
     let t = tdo! { [log]
         let r = catcht(
             tdo! { say(&log, "dentro"); throwt::<String, _>(boom("t")) },
-            |e: Boom| pure(format!("recuperado {}", e.0)));
+            |e: Boom| once(format!("recuperado {}", e.0)));
         say(&log, r.clone())
     };
     assert_eq!(keep_all(t).len(), 1);
@@ -357,7 +357,7 @@ fn x15_a_panic_is_caught_as_panic() {
 fn x6h_catcht_catches_a_throw_after_abduce_inside_mx() {
     let log = Log::default();
     let t = tdo! { [log]
-        let r = catcht(tdo! { abduce(); thr(boom("hilo")); pure("no".to_string()) }, |e: Boom| pure(format!("recuperado {}", e.0)));
+        let r = catcht(tdo! { abduce(); thr(boom("hilo")); once("no".to_string()) }, |e: Boom| once(format!("recuperado {}", e.0)));
         say(&log, r.clone())
     };
     keep_all(t);
@@ -368,7 +368,7 @@ fn x6h_catcht_catches_a_throw_after_abduce_inside_mx() {
 fn x6i_catcht_catches_a_panic_after_abduce_inside_mx() {
     let log = Log::default();
     let t = tdo! { [log]
-        let r = catcht(tdo! { abduce(); lift(|| -> () { panic!("pura") }); pure("no".to_string()) }, |e: Panic| pure(format!("recuperado {}", e.0)));
+        let r = catcht(tdo! { abduce(); lift(|| -> () { panic!("pura") }); once("no".to_string()) }, |e: Panic| once(format!("recuperado {}", e.0)));
         say(&log, r.clone())
     };
     keep_all(t);
@@ -379,7 +379,7 @@ fn x6i_catcht_catches_a_panic_after_abduce_inside_mx() {
 fn x6j_catcht_catches_a_throw_made_directly_in_the_body() {
     let log = Log::default();
     let t = tdo! { [log]
-        let r = catcht(tdo! { let x = lift(|| 1u32); thr(boom("directo")); pure(x.to_string()) }, |e: Boom| pure(format!("recuperado {}", e.0)));
+        let r = catcht(tdo! { let x = lift(|| 1u32); thr(boom("directo")); once(x.to_string()) }, |e: Boom| once(format!("recuperado {}", e.0)));
         say(&log, r.clone())
     };
     keep_all(t);
@@ -401,7 +401,7 @@ fn ends(t: Trans<()>) -> Option<usize> {
 fn a_react_whose_handler_is_not_finalized_keeps_keep_all_waiting() {
     let slot: Arc<Mutex<Option<Arc<dyn Fn(i32) + Send + Sync>>>> = Arc::default();
     let s = slot.clone();
-    let t = tdo! { let _i = react(move |cb| *s.lock().unwrap() = Some(cb), || ()); pure(()) };
+    let t = tdo! { let _i = react(move |cb| *s.lock().unwrap() = Some(cb), || ()); once(()) };
     // nobody calls the callback or removes the listener: `keep_all` does not return, like `keep'` in Haskell
     assert_eq!(ends(t), None);
 }
@@ -412,9 +412,9 @@ fn an_exception_does_not_release_a_live_listener() {
     let s = slot.clone();
     let t = tdo! {
         let _i = react(move |cb| *s.lock().unwrap() = Some(cb), || ());
-        pure(())
+        once(())
     };
-    let with_exception = tdo! { [t] on_exception(|_: Boom| pure(())); tdo! { abduce(); thr(boom("x")) } | t };
+    let with_exception = tdo! { [t] on_exception(|_: Boom| once(())); tdo! { abduce(); thr(boom("x")) } | t };
     // the thread that throws dies, but the listener of `react` is still waiting: `keep_all` does not return
     assert_eq!(ends(with_exception), None);
 }
@@ -426,7 +426,7 @@ fn once_the_listener_is_removed_keep_all_returns() {
     let t = tdo! {
         let i = react_id(true, "react-que-termina", move |cb| *s.lock().unwrap() = Some(cb), || ());
         del_listener("react-que-termina");
-        pure(i).map(|_| ())
+        once(i).map(|_| ())
     };
     let external = std::thread::spawn(move || {
         sleep(Duration::from_millis(100));
