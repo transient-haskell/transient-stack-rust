@@ -475,8 +475,12 @@ fn write_atomically(file: &std::path::Path, text: &str) {
     std::io::Write::write_all(&mut &f, text.as_bytes()).expect("write closure");
     f.sync_all().expect("write closure");
     std::fs::rename(tmp, file).expect("write closure");
-    // the rename is durable only when the directory is
-    std::fs::File::open(file.parent().expect("write closure")).and_then(|d| d.sync_all()).expect("write closure");
+    // the rename is durable only when the directory is synced. On Unix a directory can be opened as a file and fsynced;
+    // on Windows `File::open` refuses directories (os error 5), so there we fall back to flushing what the OS has buffered
+    #[cfg(unix)]
+    {
+        std::fs::File::open(file.parent().expect("write closure")).and_then(|d| d.sync_all()).expect("write closure");
+    }
 }
 
 /// The closure table of the node; created the first time
