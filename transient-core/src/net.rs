@@ -168,21 +168,29 @@ pub(crate) struct Pool(pub(crate) Mutex<HashMap<Node, Connection>>);
 /// continuation point it is addressed to
 pub(crate) fn process_message(ctx: &mut Ctx, w: Wire) {
     let table = closures(ctx);
+    let conn = (*ctx.get::<Connection>().expect("Listen: myNode not set, use init_node")).clone();
+    let http = matches!(*conn.kind.lock().unwrap(), Some(ConnKind::Http(_)));
     // a session `#<source>-<new>` is a jump: the closure of the source session is copied under the new session, and the
     // message goes to the source one (it is the endpoint of another user). The same happens to a message for such a copy
     // whose source is alive and the copy is not (the node was restarted): the session goes on in the execution that the
     // source belongs to, which may hold state shared with the others (a `collectc`).
     let jump = match w.sess_to.strip_prefix('#').and_then(|r| r.split_once('-')) {
         Some((source, new_session)) => Some((source.to_string(), new_session.to_string())),
-        None => table.read(&k_local_clos(&w.sess_to, &w.clos_to)).filter(|c| !c.live).and_then(|c| c.source).and_then(|src| {
-            let alive = table.read(&src).is_some_and(|s| s.live);
-            alive.then(|| (get_sess_closure(&src).0, w.sess_to.clone()))
-        }),
+        None => match table.read(&k_local_clos(&w.sess_to, &w.clos_to)) {
+            Some(c) => Some(c).filter(|c| !c.live).and_then(|c| c.source).and_then(|src| {
+                let alive = table.read(&src).is_some_and(|s| s.live);
+                alive.then(|| (get_sess_closure(&src).0, w.sess_to.clone()))
+            }),
+            // a browser that already has a session asks for an input of session 0 (the start of the flow): the user
+            // starts the flow again, in its session
+            None if http && table.read(&k_local_clos("0", &w.clos_to)).is_some() => Some(("0".to_string(), w.sess_to.clone())),
+            None => None,
+        },
     };
     let w = match jump {
         Some((source, new_session)) => {
             let source_key = k_local_clos(&source, &w.clos_to);
-            let Some(cl) = table.read(&source_key) else { return };
+            let Some(cl) = table.read(&source_key) else { return end_unserved(&conn) };
             table.write(k_local_clos(&new_session, &w.clos_to), LocalClosure { session: new_session.clone(), source: Some(source_key), ..cl.clone() });
             if let Some(p) = ctx.get::<PrevClos>() {
                 ctx.set(PrevClos { prev: cl.prev.clone(), ..(*p).clone() });
@@ -191,7 +199,6 @@ pub(crate) fn process_message(ctx: &mut Ctx, w: Wire) {
         }
         None => w,
     };
-    let conn = (*ctx.get::<Connection>().expect("Listen: myNode not set, use init_node")).clone();
     let key = k_local_clos(&w.sess_to, &w.clos_to);
     // the order of the caller to kill what hangs from this endpoint: the computation that the call started
     if w.clos_from == KILL_CLOSURE {
@@ -200,13 +207,14 @@ pub(crate) fn process_message(ctx: &mut Ctx, w: Wire) {
         }
         return;
     }
-    // a message for a closure that does not exist (it was consumed, or the name is invented) is dropped
-    let Some(lc) = table.read(&key) else { return };
+    // a message for a closure that does not exist (it was consumed, or the name is invented) is dropped: no computation
+    // serves the request, so its response ends here
+    let Some(lc) = table.read(&key) else { return end_unserved(&conn) };
     // a closure that is not alive (the node was restarted) is reached from the nearest one that is, replaying the
     // log of the closures in between
     let (mut logs, target) = if lc.live { (Vec::new(), lc) } else { get_closure_log(&table, &w.sess_to, &w.clos_to) };
     logs.extend(w.logs);
-    let Some(ev) = target.evar else { return };
+    let Some(ev) = target.evar else { return end_unserved(&conn) };
     ev.write(Message {
         last: w.last,
         logs,
@@ -217,6 +225,17 @@ pub(crate) fn process_message(ctx: &mut Ctx, w: Wire) {
         to_respond: Some(ClosToRespond(k_local_clos(&w.sess_from, &w.clos_from))),
         headers: ctx.get::<HttpHeaders>().map(|h| (*h).clone()),
     });
+}
+
+/// A request that no computation serves: if it came by HTTP, its response ends empty
+fn end_unserved(conn: &Connection) {
+    let http = match &*conn.kind.lock().unwrap() {
+        Some(ConnKind::Http(s)) => Some(s.clone()),
+        _ => None,
+    };
+    if let Some(s) = http {
+        s.end_response(conn.id)
+    }
 }
 
 /// Reads the messages of a connection; each one goes on in its own thread (`parallelReadHandler`). When the other

@@ -19,7 +19,7 @@ With this library You can **prototype distributed and peer-to-peer systems quick
 4. **Structured error propagation.** Errors flow through the computation graph, not as uncontrolled panics.
 5. **Automatic resource release.** `on_finish` guarantees cleanup across backtracking, failures, and node restarts.
 6. **Durable computations.** Survive `kill -9` and resume from the last `job()` checkpoint. No external database, no manual state machine.
-7. **Transparent distribution.** `abduce()` moves the continuation to another thread; `teleport()` moves it to another node across a `wormhole`. Both take **no arguments** — they move the stack variables incrementally, not the computation.
+7. **Transparent distribution.** `abduce()` moves the continuation to another thread; `teleport()` makes the execution go on in another node, across a `wormhole`. Both take **no arguments**. Between nodes neither code nor the continuation travels: the program is already in every node, and `teleport()` sends only the values computed since the previous hop. What the other node already has in its execution stack is not sent again.
 
 ---
 
@@ -146,9 +146,11 @@ The same holds for computations that span several nodes: a node that is restarte
 
 ## Transparent Distribution
 
-`abduce()` and `teleport()` are symmetric operations that take **no arguments**: they move the rest of the computation (the continuation plus its captured state) to another thread or to another node. For the current thread/node it is as if the computation disappeared — that is exactly what allows composing independent features with `|` and composing formulas whose terms run in different threads or nodes.
+`abduce()` and `teleport()` are symmetric operations that take **no arguments**: they make the rest of the computation go on in another thread or in another node. In another thread it is the continuation itself that goes on. Between nodes nothing of the program travels: the program is in every node, and `teleport()` sends only the values computed since the previous hop (the new part of the log), with which the other node brings its own stack to the same point and goes on. For the current thread/node it is as if the computation disappeared — that is exactly what allows composing independent features with `|` and composing formulas whose terms run in different threads or nodes.
 
-`wormhole(node, computation)` opens a persistent channel to `node` and runs `computation` in that context. Inside, each `teleport()` moves the stack to the other end of the most recently opened wormhole. Stacks migrate incrementally, node by node, and every value produced by a thread on one side appears on the other side as the next element of a stream. Since only the new variables are serialized and transfered there is no additional overhead over any RCP protocol.
+Why `abduce()`, `teleport()` and many other primitives need fewer parameters, or none, is explained in the paper [*Unifying Async, Distributed, Reactive, and Transactional Code Under Two Binary Operators and Four Primitives*](https://github.com/transient-haskell/transient-stack/blob/master/docs/transient_paper_final.md) ([PDF](https://github.com/transient-haskell/transient-stack/blob/master/docs/transient_paper%20(40).pdf)): the context travels implicitly with the computation ([§4.2](https://github.com/transient-haskell/transient-stack/blob/master/docs/transient_paper_final.md#42-implicit-computation-context-typemap)), and a remote node continues the stack of the caller instead of receiving parameters ([§5.15](https://github.com/transient-haskell/transient-stack/blob/master/docs/transient_paper_final.md#515-distributed-execution-and-stack-continuity), [Appendix B.11](https://github.com/transient-haskell/transient-stack/blob/master/docs/transient_paper_final.md#b11-distributed-execution-and-stack-continuity)).
+
+`wormhole(node, computation)` opens a persistent channel to `node` and runs `computation` in that context. Inside, each `teleport()` takes the execution to the other end of the most recently opened wormhole. Stacks migrate incrementally, node by node, and every value produced by a thread on one side appears on the other side as the next element of a stream. Since only the new variables are serialized and transfered there is no additional overhead over any RCP protocol.
 
 ```rust
 // run_at(node, f) is equivalent to:

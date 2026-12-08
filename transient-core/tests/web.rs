@@ -154,8 +154,12 @@ fn inputs_of_different_types_describe_their_urls_like_the_original() {
         format!("{HEAD}{}{END}", chunked(&body))
     };
 
-    let c = cookie_of(&get(port, "start/u", None, 800));
-    assert_eq!(get(port, "start/u", Some(&c), 800), format!("{HEAD}{END}"));
+    let first = get(port, "start/u", None, 800);
+    let c = cookie_of(&first);
+    // the same user asks again for the start of the flow: it starts again in its session, and the response is the next input
+    assert_eq!(get(port, "start/u", Some(&c), 800), first.replace(&format!("Set-Cookie: state={c}; Path=/\r\n"), ""));
+    // a request that no computation serves ends empty
+    assert_eq!(get(port, "foo/u", Some(&c), 800), format!("{HEAD}{END}"));
     // the body of a POST is the value; the response describes the next input, a tuple of an Int and a String
     let r = request(port, "POST", "endp", Some(&c), "5", 800);
     assert_eq!(r, chunk("pair", "pair/$int/$string"));

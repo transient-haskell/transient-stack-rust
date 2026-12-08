@@ -147,8 +147,9 @@ pub fn order() -> Cloud<()> {
 ### 2.7. Distributed computation with transparent migration
 
 `abduce()` (no arguments) moves the rest of the computation to another
-**thread**. `teleport()` (no arguments) moves it to another **node**, across
-a `wormhole`. The two operations are symmetric; only the destination
+**thread**. `teleport()` (no arguments) makes it go on in another **node**,
+across a `wormhole`: only the values computed since the previous hop travel,
+never code nor the continuation. The two operations are symmetric; only the destination
 changes.
 
 ```rust
@@ -162,8 +163,8 @@ wormhole(nodo, cdo! {
 ```
 
 `wormhole(nodo, computation)` opens a persistent channel to `nodo` and runs
-`computation` in that context. Inside, each `teleport()` moves the stack to
-the other end of the most recently opened wormhole. Stacks migrate
+`computation` in that context. Inside, each `teleport()` takes the execution
+to the other end of the most recently opened wormhole. Stacks migrate
 incrementally, node by node, and every value produced by a thread on one
 side appears on the other side as the next element of a stream.
 
@@ -228,10 +229,18 @@ one result per term it is.
 
 ### 3.3. `abduce()` and `teleport()` take no arguments
 
-They do not receive the destination or the payload. They move **the rest of
-the computation** (the continuation plus its captured state) to another
-thread (`abduce`) or to another node (`teleport`, across the active
-`wormhole`). For the current thread/node it is as if the computation
+They do not receive the destination or the payload. They make **the rest of
+the computation** go on in another thread (`abduce`) or in another node
+(`teleport`, across the active `wormhole`). Between nodes the continuation is
+**not** serialized: the program is in every node, and only the values computed
+since the previous hop are sent (the new part of the log). What the other node
+already has in its execution stack is not sent again. For the current thread/node it is as if the computation
+
+Why these and many other primitives need fewer parameters, or none, is
+explained in the paper *Unifying Async, Distributed, Reactive, and
+Transactional Code Under Two Binary Operators and Four Primitives*
+([Markdown](https://github.com/transient-haskell/transient-stack/blob/master/docs/transient_paper_final.md), [PDF](https://github.com/transient-haskell/transient-stack/blob/master/docs/transient_paper%20(40).pdf)): §4.2 (implicit computation context), §5.15
+and Appendix B.11 (distributed execution and stack continuity).
 disappeared; that is exactly what allows composing independent features with
 `|` and composing formulas whose terms run in different threads or nodes.
 
