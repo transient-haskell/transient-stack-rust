@@ -23,6 +23,21 @@ pub fn mclustered<A: Monoid + Loggable + Clone + Send + Sync + 'static>(proc: Cl
     })
 }
 
+/// Applies `proc` in all the known nodes, this one included, and puts the results together with `op`, starting with `init`
+/// (`foldNodes`): `fold_nodes_at` with the known nodes.
+pub fn fold_nodes<A, B, F>(op: F, init: Cloud<A>, proc: Cloud<B>) -> Cloud<A>
+where
+    A: Loggable + Clone + Send + Sync + 'static,
+    B: Loggable + Clone + Send + Sync + 'static,
+    F: Fn(Cloud<B>, Cloud<A>) -> Cloud<A> + Clone + Send + Sync + 'static,
+{
+    loggedc(cdo! {
+        [op, init, proc]
+        let nodes = local(get_nodes());
+        fold_nodes_at(nodes, op.clone(), init.clone(), proc.clone())
+    })
+}
+
 /// Applies `proc` in each node of the list with `run_at` and puts the results together with `op`, starting with `init`
 /// (`foldNodes'`): `op(run_at(n1, proc), op(run_at(n2, proc), ... init))`. With `|` each result is given as it arrives; with an
 /// operator of the applicative (`clift2`) nothing is given until all the nodes have answered, and then each new result

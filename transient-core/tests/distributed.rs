@@ -688,6 +688,30 @@ fn mclustered_joins_the_results_of_all_the_nodes() {
     assert_eq!(wait_for(&out, 1), vec![vec![10701, 10702, 10703]]);
 }
 
+/// `fold_nodes`: the results of all the known nodes put together with the operator, here the sum of an applicative
+#[test]
+fn fold_nodes_combines_the_results_of_all_the_nodes() {
+    let base = 10751u16;
+    let nodes: Vec<Node> = (0..3).map(|i| create_node("127.0.0.1", base + i)).collect();
+    let out: Arc<std::sync::Mutex<Vec<i64>>> = Arc::default();
+    for n in nodes.iter().rev() {
+        let (others, out) = (nodes.clone(), out.clone());
+        let program = cdo! {
+            [others, out]
+            let me = on_all(get_my_node());
+            let _start = local(get_mailbox_key::<String, String>(format!("start-{}", me.port)));
+            let _n = local(add_nodes(others.clone()));
+            let r = fold_nodes(|a, b| clift2(|a: i64, b: i64| a + b, a, b), conce(0i64),
+                               cdo! { let m = on_all(get_my_node()); local(lift(move || m.port as i64)) });
+            push(&out, r)
+        };
+        init_web_app(n.clone(), program).run(&mut Ctx::new());
+    }
+    std::thread::sleep(Duration::from_millis(300));
+    put_mailbox_key(format!("start-{}", base), "go".to_string());
+    assert_eq!(wait_for(&out, 1), vec![10751 + 10752 + 10753]);
+}
+
 /// A chain of nodes: each one knows the next one, and the last one knows nobody. The crawl from the first one has to discover the
 /// rest through the nodes it knows
 fn chain_net(base: u16, count: u16, program: impl Fn(Vec<Node>, Arc<std::sync::Mutex<Vec<Vec<i64>>>>) -> Cloud<()>) -> Vec<Vec<i64>> {
