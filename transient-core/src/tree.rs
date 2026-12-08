@@ -14,6 +14,9 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 type Hook = Box<dyn FnOnce() + Send>;
 
+/// The line of the program where a thread was born: `#[track_caller]` gives it without cost (it is a constant of the binary)
+pub(crate) type Site = &'static std::panic::Location<'static>;
+
 #[derive(Default)]
 struct State {
     /// the thread of this node is running
@@ -35,6 +38,8 @@ pub struct TNode {
     id: usize,
     /// labels for debugging (`labelState`)
     label: Mutex<String>,
+    /// where the thread was born, for `ps`
+    site: Option<Site>,
     /// strong: a node keeps its ancestors alive. The cycle with `children` is broken when the child becomes quiet
     parent: Option<Arc<TNode>>,
     state: Mutex<State>,
@@ -44,10 +49,11 @@ pub struct TNode {
 static NEXT_ID: AtomicUsize = AtomicUsize::new(0);
 
 impl TNode {
-    fn new(parent: Option<&Arc<TNode>>, running: bool) -> Arc<TNode> {
+    fn new(parent: Option<&Arc<TNode>>, running: bool, site: Option<Site>) -> Arc<TNode> {
         let n = Arc::new(TNode {
             id: NEXT_ID.fetch_add(1, Ordering::Relaxed),
             label: Mutex::default(),
+            site,
             parent: parent.cloned(),
             state: Mutex::new(State { running, ..State::default() }),
             cancelled: AtomicBool::new(parent.is_some_and(|p| p.cancelled())),
@@ -60,17 +66,17 @@ impl TNode {
 
     /// The root of an execution, with its thread running
     pub(crate) fn root() -> Arc<TNode> {
-        TNode::new(None, true)
+        TNode::new(None, true, None)
     }
 
     /// A child of `parent`; `running` if a thread is going to run in it (otherwise it only groups)
-    pub(crate) fn child(parent: &Arc<TNode>, running: bool) -> Arc<TNode> {
-        TNode::new(Some(parent), running)
+    pub(crate) fn child(parent: &Arc<TNode>, running: bool, site: Option<Site>) -> Arc<TNode> {
+        TNode::new(Some(parent), running, site)
     }
 
     /// A free thread (`free_threads`): it hangs from nobody, so nobody waits for it or can kill it
-    pub(crate) fn detached() -> Arc<TNode> {
-        TNode::new(None, true)
+    pub(crate) fn detached(site: Option<Site>) -> Arc<TNode> {
+        TNode::new(None, true, site)
     }
 
     pub(crate) fn cancelled(&self) -> bool {
@@ -201,7 +207,8 @@ impl TNode {
         let cancelled = if self.cancelled() { " cancelled" } else { "" };
         let here = if std::ptr::eq(self, Arc::as_ptr(me)) { " <--" } else { "" };
         let label = self.label.lock().unwrap().clone();
-        out.push_str(&format!("{}#{} {status}{cancelled}{here}{label}\n", "  ".repeat(depth), self.id));
+        let site = self.site.map_or(String::new(), |l| format!(" @{l}"));
+        out.push_str(&format!("{}#{} {status}{cancelled}{here}{site}{label}\n", "  ".repeat(depth), self.id));
         let children: Vec<_> = s.children.values().cloned().collect();
         drop(s);
         children.iter().for_each(|c| c.show(depth + 1, me, out));
@@ -268,7 +275,7 @@ pub fn thread_handle() -> Trans<ThreadHandle> {
 /// must survive is launched with `free_threads`.
 pub fn one_thread<A: Send + 'static>(t: Trans<A>) -> Trans<A> {
     Trans::new(move |ctx| {
-        let n = TNode::child(&ctx.node, false);
+        let n = TNode::child(&ctx.node, false, None);
         ctx.node.transfer(&n);
         ctx.node = n.clone();
         let n = n.clone();

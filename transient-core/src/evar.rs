@@ -89,24 +89,33 @@ pub fn new_evar<A: Send + 'static>() -> Trans<EVar<A>> {
 
 /// Subscribes to an `EVar`: the rest of the computation goes on, with each value that is written, in the thread of the one
 /// that writes. The thread that called stays waiting while the subscription exists (`readEVar`).
+#[track_caller]
 pub fn read_evar<A: Send + 'static>(ev: &EVar<A>) -> Trans<A> {
-    let ev = ev.clone();
-    Trans::new(move |ctx| read_evar_with(true, gen_new_id(), &ev).run(ctx))
+    let (ev, site) = (ev.clone(), std::panic::Location::caller());
+    Trans::new(move |ctx| read_evar_at(site, true, gen_new_id(), &ev).run(ctx))
 }
 
 /// Reads a single value: the subscription is removed when the continuation starts to run (`readEVar1`)
+#[track_caller]
 pub fn read_evar1<A: Send + 'static>(ev: &EVar<A>) -> Trans<A> {
-    let ev = ev.clone();
-    Trans::new(move |ctx| read_evar_with(false, gen_new_id(), &ev).run(ctx))
+    let (ev, site) = (ev.clone(), std::panic::Location::caller());
+    Trans::new(move |ctx| read_evar_at(site, false, gen_new_id(), &ev).run(ctx))
 }
 
 /// A permanent subscription with an identifier, which can later be removed with `del_read_point` (`readEVarId`)
+#[track_caller]
 pub fn read_evar_id<A: Send + 'static>(id: usize, ev: &EVar<A>) -> Trans<A> {
     read_evar_with(true, id, ev)
 }
 
 /// A subscription with an identifier; `keep` says whether it is permanent or of a single value (`readEVar'`)
+#[track_caller]
 pub fn read_evar_with<A: Send + 'static>(keep: bool, id: usize, ev: &EVar<A>) -> Trans<A> {
+    read_evar_at(std::panic::Location::caller(), keep, id, ev)
+}
+
+/// `read_evar_with` whose threads are born at `site`
+fn read_evar_at<A: Send + 'static>(site: Site, keep: bool, id: usize, ev: &EVar<A>) -> Trans<A> {
     let ev = ev.clone();
     let subscribe = {
         let ev = ev.clone();
@@ -120,7 +129,7 @@ pub fn read_evar_with<A: Send + 'static>(keep: bool, id: usize, ev: &EVar<A>) ->
                 ctx.node.add_listener();
                 ctx.node.clone()
             });
-            let cb: Arc<dyn Fn(A) + Send + Sync> = Arc::new(move |x| run_callback(&cont, x));
+            let cb: Arc<dyn Fn(A) + Send + Sync> = Arc::new(move |x| run_callback(&cont, x, site));
             // the last subscribed, the first of the list
             ev.0.lock().unwrap().insert(0, Sub { id, cb, listener });
             None
@@ -227,15 +236,18 @@ pub fn put_mailbox<V: Clone + Send + 'static>(x: V) {
 /// Reads from the mailbox of that key and that type: each message continues the computation (`getMailbox'`). It stays active until
 /// `delete_mailbox`, `last_put_mailbox` or `delete_this_mailbox_reader`, so `collect` and `keep_all` do not end
 /// before.
+#[track_caller]
 pub fn get_mailbox_key<K, V>(key: K) -> Trans<V>
 where
     K: Clone + Eq + Send + Sync + 'static,
     V: Send + 'static,
 {
-    Trans::new(move |ctx| read_evar(&get_evar_from_mailbox_key::<K, V>(key.clone())).run(ctx))
+    let site = std::panic::Location::caller();
+    Trans::new(move |ctx| read_evar_at(site, true, gen_new_id(), &get_evar_from_mailbox_key::<K, V>(key.clone())).run(ctx))
 }
 
 /// Reads from the default mailbox of that type (`getMailbox`)
+#[track_caller]
 pub fn get_mailbox<V: Send + 'static>() -> Trans<V> {
     get_mailbox_key(DEFAULT_KEY)
 }

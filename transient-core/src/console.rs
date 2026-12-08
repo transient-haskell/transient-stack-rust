@@ -315,28 +315,31 @@ fn exit_slot(ctx: &Ctx) -> Arc<ExitSlot> {
 
 /// Runs the rest of the computation, registered in `ctx`, with `x`: **in the console thread and one after another**, like
 /// Haskell's `react` (an event does not start until the previous one has returned control, e.g. on an `abduce`)
-fn fire<A: Send + 'static>(ctx: &Ctx, x: A) {
-    react::run_callback(ctx, x);
+fn fire<A: Send + 'static>(ctx: &Ctx, x: A, site: Site) {
+    react::run_callback(ctx, x, site);
 }
 
 /// Waits for the line `key` in the console and then goes on, in the console thread, each time it is typed
+#[track_caller]
 pub fn option(key: &str, message: &str) -> Trans<String> {
     option_with(key, message, false)
 }
 
 /// Like `option`, but it waits only once
+#[track_caller]
 pub fn option1(key: &str, message: &str) -> Trans<String> {
     option_with(key, message, true)
 }
 
+#[track_caller]
 fn option_with(key: &str, message: &str, once: bool) -> Trans<String> {
-    let (key, message) = (key.to_string(), message.to_string());
+    let (key, message, site) = (key.to_string(), message.to_string(), std::panic::Location::caller());
     Trans::new(move |ctx| {
         println!("Enter\t\x1b[1;31m{key}\x1b[0m\t\tto: {message}");
         let (c, k) = (ctx.clone(), key.clone());
         console_of(ctx).add(&ctx.node, &key, &message, once, move |tok| {
             if tok == k {
-                fire(&c, k.clone());
+                fire(&c, k.clone(), site);
                 Take::Yes
             } else {
                 Take::No
@@ -349,8 +352,9 @@ fn option_with(key: &str, message: &str, once: bool) -> Trans<String> {
 
 /// Waits for a value of type `A` in the console and goes on with it. There is only one active `input`: the next one
 /// that is registered replaces the previous one. A fragment that does not read as `A` is rejected and it keeps waiting.
+#[track_caller]
 pub fn input<A: FromStr + Send + 'static>(prompt: &str) -> Trans<A> {
-    let prompt = prompt.to_string();
+    let (prompt, site) = (prompt.to_string(), std::panic::Location::caller());
     Trans::new(move |ctx| {
         print!("{prompt}");
         std::io::stdout().flush().unwrap();
@@ -358,7 +362,7 @@ pub fn input<A: FromStr + Send + 'static>(prompt: &str) -> Trans<A> {
         console_of(ctx).add(&ctx.node, "input", &prompt, true, move |tok| match tok.parse::<A>() {
             _ if tok.is_empty() => Take::No,
             Ok(v) => {
-                fire(&c, v);
+                fire(&c, v, site);
                 Take::Yes
             }
             Err(_) => {
@@ -375,24 +379,25 @@ pub fn input<A: FromStr + Send + 'static>(prompt: &str) -> Trans<A> {
 /// that `accept` rejects, also gives the default, and it is not consumed: the next input sees it. In
 /// `start/localhost/9001` the fragment `9001` is not "retry", so the question about retrying takes its default and the
 /// port takes `9001`.
+#[track_caller]
 pub fn input_default<A: FromStr + Clone + Send + Sync + 'static>(default: A, accept: impl Fn(&A) -> bool + Send + Sync + 'static, prompt: &str) -> Trans<A> {
-    let (prompt, accept) = (prompt.to_string(), Arc::new(accept));
+    let (prompt, accept, site) = (prompt.to_string(), Arc::new(accept), std::panic::Location::caller());
     Trans::new(move |ctx| {
         print!("{prompt}");
         std::io::stdout().flush().unwrap();
         let (c, default, accept) = (ctx.clone(), default.clone(), accept.clone());
         console_of(ctx).add(&ctx.node, "input", &prompt, true, move |tok| {
             if tok.is_empty() {
-                fire(&c, default.clone());
+                fire(&c, default.clone(), site);
                 return Take::Yes;
             }
             match tok.parse::<A>() {
                 Ok(v) if accept(&v) => {
-                    fire(&c, v);
+                    fire(&c, v, site);
                     Take::Yes
                 }
                 _ => {
-                    fire(&c, default.clone());
+                    fire(&c, default.clone(), site);
                     Take::Default
                 }
             }
@@ -491,7 +496,7 @@ fn keep_core<A: 'static, B: Send + 'static, R: BufRead>(
 
     // the options of `keep` are options like any other, in a node of their own: their listeners do not keep the program alive
     let mut core = ctx.clone();
-    core.node = TNode::detached();
+    core.node = TNode::detached(None);
     core_options(ctx.node.clone(), console.clone()).run(&mut core);
 
     // the console starts reading when `t` has registered its synchronous listeners; those registered

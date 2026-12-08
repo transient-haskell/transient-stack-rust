@@ -10,17 +10,20 @@ use std::time::Duration;
 /// another thread; the one that calls `collect` ends (it looks like `empty`), as in Haskell.
 ///
 /// The listeners (`option`, `input`) keep the `collect` alive: use `option1` or `end_collect`.
+#[track_caller]
 pub fn collect<A: Send + 'static>(n: usize, t: Trans<A>) -> Trans<Vec<A>> {
     collect_for(n, None, t)
 }
 
 /// Like `collect`, and it also ends when `time` passes
+#[track_caller]
 pub fn collect_for<A: Send + 'static>(n: usize, time: Option<Duration>, t: Trans<A>) -> Trans<Vec<A>> {
+    let site = std::panic::Location::caller();
     Trans::new(move |ctx| {
         let results: Arc<Mutex<Vec<A>>> = Arc::default();
         let done = Arc::new(AtomicBool::new(false));
         // groups the threads of the gathered computation; it runs no thread of its own
-        let scope = TNode::child(&ctx.node, false);
+        let scope = TNode::child(&ctx.node, false, Some(site));
 
         // ends the `collect` only once: cancels what is left and goes on with the list of results, hanging from the node of
         // the caller but in the thread that ends it, as the original (so what that thread was doing, like answering a
@@ -45,7 +48,7 @@ pub fn collect_for<A: Send + 'static>(n: usize, time: Option<Duration>, t: Trans
                 }
                 scope.kill_children();
                 let r = std::mem::take(&mut *results.lock().unwrap());
-                react::run_callback(&rest, r);
+                react::run_callback(&rest, r, site);
             })
         };
         let f = finish.clone();
@@ -82,9 +85,9 @@ pub fn collect_for<A: Send + 'static>(n: usize, time: Option<Duration>, t: Trans
                 lift(move || finish())
             })));
             // the timer starts after `time`, with no thread waiting for it
-            detach_after(&mut timer, Box::new(()), time);
+            detach_after(&mut timer, Box::new(()), time, site);
         }
-        detach(&mut c, Box::new(()));
+        detach(&mut c, Box::new(()), site);
         None
     })
 }

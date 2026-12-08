@@ -280,6 +280,7 @@ pub struct Ctx {
 
 impl Ctx {
     pub fn new() -> Self {
+        record_panic_locations();
         Ctx {
             fcomp: Cons::nil(),
             mode: Mode::Serial,
@@ -465,7 +466,7 @@ fn run_thread(c: &mut Ctx, fs: &Cons<Cont>, x: Dyn) {
     let g = EndOfThread(c);
     let st = g.0.clone();
     if let Err(p) = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| run_stack(fs, x, &mut *g.0))) {
-        back_exception(&st, exception_from_panic(p));
+        back_exception(&st, exception_from_panic(p, g.0));
     }
 }
 
@@ -476,7 +477,7 @@ fn run_cont_loop(ctx: &Ctx, x: Dyn) {
     let fs = std::mem::replace(&mut c.fcomp, Cons::nil());
     let st = c.clone();
     if let Err(p) = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| run_stack(&fs, x, &mut c))) {
-        back_exception(&st, exception_from_panic(p));
+        back_exception(&st, exception_from_panic(p, &c));
     }
     if c.node.has_no_children() {
         let _ = back::<(), Finish>(Finish("loop thread ended".into())).run(&mut c);
@@ -486,12 +487,12 @@ fn run_cont_loop(ctx: &Ctx, x: Dyn) {
 /// Takes the rest of the computation to another thread, giving it `x` as the value. It is the only place that creates threads.
 /// With `threads 0` the rest runs right here; with `threads n` it waits for a free slot. If the branch is
 /// cancelled nothing is born.
-fn detach(ctx: &mut Ctx, x: Dyn) {
-    detach_after(ctx, x, Duration::ZERO)
+fn detach(ctx: &mut Ctx, x: Dyn, site: Site) {
+    detach_after(ctx, x, Duration::ZERO, site)
 }
 
 /// Like `detach`, and the rest starts after `delay` (`threadDelay` followed by the rest, without a thread waiting for it)
-fn detach_after(ctx: &mut Ctx, x: Dyn, delay: Duration) {
+fn detach_after(ctx: &mut Ctx, x: Dyn, delay: Duration, site: Site) {
     if ctx.node.cancelled() {
         return;
     }
@@ -499,7 +500,7 @@ fn detach_after(ctx: &mut Ctx, x: Dyn, delay: Duration) {
         ctx.mode = Mode::Parallel;
     }
     let mut c = ctx.clone();
-    c.node = if ctx.free { TNode::detached() } else { TNode::child(&ctx.node, true) };
+    c.node = if ctx.free { TNode::detached(Some(site)) } else { TNode::child(&ctx.node, true, Some(site)) };
     let fs = std::mem::replace(&mut c.fcomp, Cons::nil());
     // the rest of a wait is the same thread: it goes on with the slot of the task that waits
     let waiting = if delay.is_zero() { None } else { HELD.with(|h| h.borrow().clone()) };
@@ -525,17 +526,21 @@ pub fn start<A: Send + 'static>(t: Trans<A>) {
 }
 
 /// Waits `delay` and goes on, in another thread. No thread is blocked while it waits in the browser (`threadDelay`)
+#[track_caller]
 pub fn sleep(delay: Duration) -> Trans<()> {
+    let site = std::panic::Location::caller();
     Trans::new(move |ctx| {
-        detach_after(ctx, Box::new(()), delay);
+        detach_after(ctx, Box::new(()), delay, site);
         None
     })
 }
 
 /// Runs the rest of the computation in a new thread; in the current one it looks like `empty`
+#[track_caller]
 pub fn abduce() -> Trans<()> {
-    Trans::new(|ctx| {
-        detach(ctx, Box::new(()));
+    let site = std::panic::Location::caller();
+    Trans::new(move |ctx| {
+        detach(ctx, Box::new(()), site);
         None
     })
 }
@@ -602,6 +607,7 @@ pub fn any_threads<A: Send + 'static>(t: Trans<A>) -> Trans<A> {
 }
 
 /// An IO action in a new thread: `abduce >> liftIO io`
+#[track_caller]
 pub fn async_<A: Send + 'static>(io: impl Fn() -> A + Send + Sync + 'static) -> Trans<A> {
     let io = Arc::new(io);
     tdo! {
@@ -621,23 +627,25 @@ pub enum StreamData<A> {
 
 /// Stream of results: `io` is called in a loop in a new thread; each `More` goes on in another thread, a `Last`
 /// goes on in the thread of the loop and ends, and `Done` ends without a result.
+#[track_caller]
 pub fn parallel<A: Send + 'static>(io: impl Fn() -> StreamData<A> + Send + Sync + 'static) -> Trans<StreamData<A>> {
     let io = Arc::new(io);
+    let site = std::panic::Location::caller();
     tdo! {
         [io]
         abduce();
-        stream_loop(io)
+        stream_loop(io, site)
     }
 }
 
 /// The loop of `parallel`: calls `io` until it gives the last result or `Done`
-fn stream_loop<A: Send + 'static>(io: Arc<impl Fn() -> StreamData<A> + Send + Sync + 'static>) -> Trans<StreamData<A>> {
+fn stream_loop<A: Send + 'static>(io: Arc<impl Fn() -> StreamData<A> + Send + Sync + 'static>, site: Site) -> Trans<StreamData<A>> {
     Trans::new(move |ctx| loop {
         if ctx.node.cancelled() {
             return None;
         }
         match sched::blocking(|| io()) {
-            StreamData::More(x) => detach(ctx, Box::new(StreamData::More(x))),
+            StreamData::More(x) => detach(ctx, Box::new(StreamData::More(x)), site),
             last @ StreamData::Last(_) => return Some(last),
             StreamData::Done => return None,
         }
@@ -645,6 +653,7 @@ fn stream_loop<A: Send + 'static>(io: Arc<impl Fn() -> StreamData<A> + Send + Sy
 }
 
 /// An infinite stream of events: each value of `io` goes on in a different thread
+#[track_caller]
 pub fn wait_events<A: Send + 'static>(io: impl Fn() -> A + Send + Sync + 'static) -> Trans<A> {
     parallel(move || StreamData::More(io())).map(|s| match s {
         StreamData::More(x) | StreamData::Last(x) => x,
@@ -653,6 +662,7 @@ pub fn wait_events<A: Send + 'static>(io: impl Fn() -> A + Send + Sync + 'static
 }
 
 /// Runs `p` in a separate thread and goes on in the current one: `(abduce >> p >> empty) <|> return ()`
+#[track_caller]
 pub fn fork(p: Trans<()>) -> Trans<()> {
     let branch = tdo! {
         [p]

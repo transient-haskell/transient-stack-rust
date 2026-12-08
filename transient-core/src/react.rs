@@ -9,12 +9,12 @@ pub(crate) struct Callbacks(Mutex<Vec<(String, Arc<TNode>)>>);
 
 /// Runs the rest of the computation registered in `cont`, with `event`, **in the current thread** and hanging as a child of
 /// the node of `cont`. It is what each call to the callback of `react` does (`runContCleanup` after `hangFrom`).
-pub(crate) fn run_callback<E: Send + 'static>(cont: &Ctx, event: E) {
+pub(crate) fn run_callback<E: Send + 'static>(cont: &Ctx, event: E, site: Site) {
     if cont.node.cancelled() {
         return;
     }
     let mut c = cont.clone();
-    c.node = if cont.free { TNode::detached() } else { TNode::child(&cont.node, true) };
+    c.node = if cont.free { TNode::detached(Some(site)) } else { TNode::child(&cont.node, true, Some(site)) };
     let fs = std::mem::replace(&mut c.fcomp, Cons::nil());
     run_thread(&mut c, &fs, Box::new(event));
 }
@@ -27,7 +27,23 @@ pub(crate) fn run_callback<E: Send + 'static>(cont: &Ctx, event: E) {
 /// As in `reactId`: `keep` makes the thread that called stay alive while the listener exists, so `collect`
 /// and `keep_all` wait until it is removed with `del_listener`. `id` identifies the listener: a new one with the same
 /// `id` replaces the previous one (and frees its thread).
+#[track_caller]
 pub fn react_id<E, R>(
+    keep: bool,
+    id: &str,
+    set_handler: impl Fn(Arc<dyn Fn(E) -> R + Send + Sync>) + Send + Sync + 'static,
+    response: impl Fn() -> R + Send + Sync + 'static,
+) -> Trans<E>
+where
+    E: Send + 'static,
+    R: 'static,
+{
+    react_id_at(std::panic::Location::caller(), keep, id, set_handler, response)
+}
+
+/// `react_id` whose threads are born at `site`
+fn react_id_at<E, R>(
+    site: Site,
     keep: bool,
     id: &str,
     set_handler: impl Fn(Arc<dyn Fn(E) -> R + Send + Sync>) + Send + Sync + 'static,
@@ -56,7 +72,7 @@ where
         }
         let (cont, response) = (ctx.clone(), response.clone());
         set_handler(Arc::new(move |event: E| {
-            run_callback(&cont, event);
+            run_callback(&cont, event, site);
             response()
         }));
         None
@@ -66,6 +82,7 @@ where
 /// `react` with an anonymous identifier of its own (`react`). It keeps the thread tree alive while the listener exists;
 /// an anonymous listener can not be removed with `del_listener`, so a `collect` or a `keep_all` that contain it
 /// do not end by themselves: use `end_collect`, `exit`, or `react_id` with an identifier.
+#[track_caller]
 pub fn react<E, R>(
     set_handler: impl Fn(Arc<dyn Fn(E) -> R + Send + Sync>) + Send + Sync + 'static,
     response: impl Fn() -> R + Send + Sync + 'static,
@@ -75,19 +92,22 @@ where
     R: 'static,
 {
     let (set_handler, response) = (Arc::new(set_handler), Arc::new(response));
+    let site = std::panic::Location::caller();
     Trans::new(move |ctx| {
         let (h, r) = (set_handler.clone(), response.clone());
-        react_id(true, &format!("react {}", gen_new_id()), move |cb| h(cb), move || r()).run(ctx)
+        react_id_at(site, true, &format!("react {}", gen_new_id()), move |cb| h(cb), move || r()).run(ctx)
     })
 }
 
 /// `react` whose response does not matter (`react1`)
+#[track_caller]
 pub fn react1<E: Send + 'static>(set_handler: impl Fn(Arc<dyn Fn(E) + Send + Sync>) + Send + Sync + 'static) -> Trans<E> {
     react(set_handler, || ())
 }
 
 /// `react` that does not keep the tree alive: a `collect` or a `keep_all` can end before any
 /// event arrives (Haskell's `react`, which is `reactId False`)
+#[track_caller]
 pub fn react_nokeep<E, R>(
     set_handler: impl Fn(Arc<dyn Fn(E) -> R + Send + Sync>) + Send + Sync + 'static,
     response: impl Fn() -> R + Send + Sync + 'static,
@@ -116,17 +136,19 @@ where
 /// }
 /// ```
 #[cfg(all(not(target_arch = "wasm32"), feature = "tokio-sched"))]
+#[track_caller]
 pub fn await_future<A, F>(fut: impl Fn() -> F + Send + Sync + 'static) -> Trans<A>
 where
     A: Clone + Send + Sync + 'static,
     F: std::future::Future<Output = A> + Send + 'static,
 {
     let fut = Arc::new(fut);
+    let site = std::panic::Location::caller();
     Trans::new(move |ctx| {
         let (id, fut) = (format!("await {}", gen_new_id()), fut.clone());
         tdo! {
             [id, fut]
-            let x = react_id(true, &id, { let fut = fut.clone(); move |cb| sched::spawn_future({ let f = fut(); async move { cb(f.await) } }) }, || ());
+            let x = react_id_at(site, true, &id, { let fut = fut.clone(); move |cb| sched::spawn_future({ let f = fut(); async move { cb(f.await) } }) }, || ());
             del_listener(&id);
             once(x)
         }
@@ -251,7 +273,7 @@ fn read_one<A: Send + 'static>(cont: &Ctx, io: &Arc<impl Fn() -> StreamData<A> +
     };
     if let Some(e) = event {
         let c = cont.clone();
-        crate::sched::spawn_after(Duration::ZERO, Box::new(move || run_callback(&c, e)));
+        crate::sched::spawn_after(Duration::ZERO, Box::new(move || run_callback(&c, e, std::panic::Location::caller())));
     }
     if !more {
         cont.node.remove_listener();
@@ -273,7 +295,7 @@ pub(crate) fn when_readable(socket: Arc<Mutex<Option<std::net::TcpStream>>>) -> 
             let ready = Box::new({
                 let cont = cont.clone();
                 move || {
-                    run_callback(&cont, ());
+                    run_callback(&cont, (), std::panic::Location::caller());
                     cont.node.remove_listener();
                 }
             });

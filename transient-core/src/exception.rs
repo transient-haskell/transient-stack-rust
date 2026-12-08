@@ -11,8 +11,11 @@
 //! * `throwt` throws through the backtracking track and **keeps the state**; `throw` is a `panic` with an exception
 //!   (without the message of the panic hook) and the handler sees the state that existed at the registration point.
 //! * A normal `panic!` is caught as `Panic(message)`.
+//! * An exception carries where it was thrown (`at`) and the state of the execution where it was caught first (`context`):
+//!   the log, its hash and the chain of closures, each one with its log. `keep` and `keep_all` print them.
 
 use super::*;
+use std::cell::RefCell;
 use std::panic::{catch_unwind, resume_unwind, AssertUnwindSafe};
 
 /// An exception of any type, so that `SomeException` in a handler catches everything
@@ -20,11 +23,33 @@ use std::panic::{catch_unwind, resume_unwind, AssertUnwindSafe};
 pub struct SomeException {
     value: Arc<dyn Any + Send + Sync>,
     text: Arc<str>,
+    at: Arc<str>,
+    context: Option<Arc<str>>,
 }
 
 impl SomeException {
+    #[track_caller]
     pub fn new<E: Any + Send + Sync + std::fmt::Debug>(e: E) -> Self {
-        SomeException { text: format!("{e:?}").into(), value: Arc::new(e) }
+        let at = std::panic::Location::caller().to_string().into();
+        SomeException { text: format!("{e:?}").into(), value: Arc::new(e), at, context: None }
+    }
+
+    /// The line of the program where it was thrown
+    pub fn at(&self) -> &str {
+        &self.at
+    }
+
+    /// The state of the execution where it was caught first: log, hash and chain of closures
+    pub fn context(&self) -> Option<&str> {
+        self.context.as_deref()
+    }
+
+    /// Takes the context from `ctx` if it does not have one: the first catch is the nearest to the failure
+    pub(crate) fn caught_in(mut self, ctx: &Ctx) -> Self {
+        if self.context.is_none() {
+            self.context = Some(context_of(ctx).into());
+        }
+        self
     }
 
     pub fn downcast_ref<E: Any>(&self) -> Option<&E> {
@@ -53,7 +78,7 @@ impl std::fmt::Debug for SomeException {
 #[derive(Clone, Debug)]
 pub struct Panic(pub String);
 
-pub(crate) fn exception_from_panic(p: Box<dyn Any + Send>) -> SomeException {
+pub(crate) fn exception_from_panic(p: Box<dyn Any + Send>, ctx: &Ctx) -> SomeException {
     match p.downcast::<SomeException>() {
         Ok(e) => *e,
         Err(p) => {
@@ -62,9 +87,55 @@ pub(crate) fn exception_from_panic(p: Box<dyn Any + Send>) -> SomeException {
                 .map(|s| s.to_string())
                 .or_else(|| p.downcast_ref::<String>().cloned())
                 .unwrap_or_else(|| "non-string panic".into());
-            SomeException::new(Panic(msg))
+            let e = SomeException::new(Panic(msg));
+            match PANIC_AT.with(|p| p.borrow_mut().take()) {
+                Some(at) => SomeException { at, ..e },
+                None => e,
+            }
         }
     }
+    .caught_in(ctx)
+}
+
+thread_local! {
+    /// where the last `panic!` of this thread happened, written by the panic hook and taken when it is caught
+    static PANIC_AT: RefCell<Option<Arc<str>>> = const { RefCell::new(None) };
+}
+
+/// Adds to the panic hook that is installed the recording of where the panic happened. The location of a `panic!` only reaches
+/// the hook, not the payload that `catch_unwind` gives.
+pub(crate) fn record_panic_locations() {
+    static ONCE: std::sync::Once = std::sync::Once::new();
+    ONCE.call_once(|| {
+        let previous = std::panic::take_hook();
+        std::panic::set_hook(Box::new(move |info| {
+            PANIC_AT.with(|p| *p.borrow_mut() = info.location().map(|l| l.to_string().into()));
+            previous(info)
+        }));
+    });
+}
+
+/// The log, its hash and the chain of closures of `ctx`, the oldest first, each one with the log that led to it
+fn context_of(ctx: &Ctx) -> String {
+    let mut chain = Vec::new();
+    if let (Some(prev), Some(table)) = (ctx.get::<PrevClos>(), ctx.get::<Arc<Closures>>()) {
+        let mut key = prev.prev.clone();
+        while key != CLOS0 {
+            match table.read(&key) {
+                Some(lc) => {
+                    chain.push(format!("  {key}  {}", lc.local_log.render()));
+                    key = lc.prev;
+                }
+                None => {
+                    chain.push(format!("  {key}  (in another node)"));
+                    break;
+                }
+            }
+        }
+    }
+    chain.push(format!("  {CLOS0}"));
+    chain.reverse();
+    format!("log: {}\nhash: {}\nclosures:\n{}", ctx.log.part_log.render(), ctx.log.hash, chain.join("\n"))
 }
 
 /// Starts the exception backtracking on a copy of `st`. If a handler throws another exception, it restarts with
@@ -74,7 +145,7 @@ pub(crate) fn back_exception(st: &Ctx, mut e: SomeException) {
         let mut c = st.clone();
         match catch_unwind(AssertUnwindSafe(|| back::<(), SomeException>(e.clone()).run(&mut c))) {
             Ok(_) => return,
-            Err(p) => e = exception_from_panic(p),
+            Err(p) => e = exception_from_panic(p, &c),
         }
     }
 }
@@ -87,7 +158,7 @@ fn guard_rest<A: Send + 'static>(mx: Trans<A>) -> Trans<A> {
         let st = ctx.clone();
         let fs = ctx.fcomp.clone();
         if let Err(p) = catch_unwind(AssertUnwindSafe(|| run_stack(&fs, Box::new(r), ctx))) {
-            back_exception(&st, exception_from_panic(p));
+            back_exception(&st, exception_from_panic(p, ctx));
         }
         None
     })
@@ -102,7 +173,7 @@ fn guard_first<A: Send + 'static>(mx: Trans<A>) -> Trans<A> {
         match catch_unwind(AssertUnwindSafe(|| mx.run(ctx))) {
             Ok(r) => r,
             Err(p) => {
-                back_exception(&st, exception_from_panic(p));
+                back_exception(&st, exception_from_panic(p, ctx));
                 None
             }
         }
@@ -205,12 +276,15 @@ where
 }
 
 /// Throws an exception through the backtracking track keeping the state (`throwt`)
+#[track_caller]
 pub fn throwt<A: Send + 'static, E: Any + Send + Sync + std::fmt::Debug + Clone>(e: E) -> Trans<A> {
-    back(SomeException::new(e))
+    let e = SomeException::new(e);
+    Trans::new(move |ctx| back(e.clone().caught_in(ctx)).run(ctx))
 }
 
 /// Throws an exception as a `panic`, without going through the panic hook. It does not keep the state: the handler sees the
 /// one that existed at the point where it was registered (`throw`).
+#[track_caller]
 pub fn throw<E: Any + Send + Sync + std::fmt::Debug>(e: E) -> ! {
     resume_unwind(Box::new(SomeException::new(e)))
 }
@@ -219,7 +293,10 @@ pub fn throw<E: Any + Send + Sync + std::fmt::Debug>(e: E) -> ! {
 pub(crate) fn print_unhandled() -> Trans<()> {
     on_exception(|e: SomeException| {
         lift(move || {
-            println!("{:?}: {e}", thread::current().id());
+            println!("{:?}: {e}\n  at {}", thread::current().id(), e.at());
+            if let Some(c) = e.context() {
+                println!("  {}", c.replace('\n', "\n  "));
+            }
         })
     })
 }
