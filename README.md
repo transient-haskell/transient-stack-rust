@@ -303,6 +303,8 @@ The node serves the page and nothing more: it does not list the `minput`s by its
 - Your team refuses to use `tdo!` / `cdo!` macros and insists on the explicit verbosity of `Future`s.
 - You need delivery guarantees across untrusted nodes. Delivery is exactly once between the nodes of a cluster (see *Delivery*), but the cluster trusts every node that holds the cookie.
 
+Skeptical? See [Objections and Answers](OBJECTIONS.md).
+
 
 ---
 
@@ -326,6 +328,12 @@ cargo test --workspace --features tls  # and secure communications
 | `node_demo` | Programs of several nodes: calls, jobs, endpoints, ping. |
 | `console` | The console: `option`, `input`, and how they compose with other features. |
 | `axiom/examples/widgets` | A person, radio buttons, check boxes, a select and a link, drawn by Rust compiled to wasm. |
+
+---
+
+## Benchmarks
+
+See answer [1.12] in [Objections and Answers](OBJECTIONS.md).
 
 ---
 
