@@ -138,6 +138,35 @@ cargo run --offline --example durable -- --start localhost:8000 --jobs exec  # p
 
 The same holds for computations that span several nodes: a node that is restarted goes on with what it was sending and opens its connections again, and the others wait for it.
 
+### Changing the program: the steps are the contract
+
+The id of every stored continuation point is a hash of the path of steps that leads to it: the kind and the order of the steps, not their code and not their values. That hash is the version fingerprint of the program, and it is implicit in the identifiers of the closures.
+
+- **What can change freely:** everything inside a step. The body of a `lift`, the functions it calls, the algorithms, the libraries. The stored logs and the in-flight computations of other nodes still replay, because they only hold the values that the steps returned.
+- **What cannot:** adding, removing or reordering steps (`local`, `logged`, `job`, `teleport`, `run_at`, `option`...). The ids of the closures change and the program says so: a node that receives a call for a closure that does not exist reports `closure not found`, and a replay reports that the program has changed its steps. A value whose type changed is reported as a parse error of the log.
+
+It is the same decoupling as in web services. The API of a component is the contract, and its implementation can change as long as the contract holds; here the contract is the sequence of steps and what they exchange. In a distributed program the nodes can run different builds while they respect it, and a node that does not respect it is detected when the first message reaches it. The hash does not tell apart two steps of the same kind that swap places.
+
+### Replaying an uncaught exception
+
+A panic or an exception that nobody catches prints where it happened (`at`), the log, its hash and the chain of closures that led there. In a `Cloud` program (under `init_node`), it also stores the failing path as one more closure in `.tcachedata` and prints the command that runs it again:
+
+```text
+  replay: mkdir -p /tmp/replay && cp -r .tcachedata /tmp/replay/ && cd /tmp/replay && RUST_BACKTRACE=1 ./order --start localhost:8001 --replay x570626443-0
+```
+
+The command starts the same executable on a copy of the node's `.tcachedata`. The program replays the stored logs up to the step that failed, without executing again the ones that were logged, and runs that step for real, in this process, with the same values. That gives a native backtrace, and a debugger can stop there. Exceptions that a handler catches are part of the flow of the program and store nothing.
+
+The replay ends with one of these messages:
+
+| Message | Meaning |
+| :--- | :--- |
+| `replay: reproduced` | It failed again, with the same hash. |
+| `replay: the program has changed its steps` | The executable is not a build with the same steps as the one that failed. |
+| `replay: the step that failed has run again without failing` | The failure depended on something that the log does not keep: the time, random numbers, files, the network, a global variable, the order of events of other threads, or the arguments and the environment of the process. |
+
+The command does not repeat the options of the program (a `--go` would place the order again); add the arguments that the program needs to start. Environment variables are not stored, because they can hold secrets.
+
 ### `on_finish`: RAII for distributed, backtracking code
 
 `on_finish` registers a cleanup action that runs when the computation that owns the resource ends — by success, failure, backtracking, or node restart. It tracks how many threads are using the resource and releases it when the last one finishes. Plain `Drop` is not enough when the computation can migrate across nodes or backtrack; `on_finish` is.
@@ -344,8 +373,41 @@ A recent port, not yet mature for production: it has the tests of this repositor
 **Trust.** What travels between nodes is not code: the program is in every node, and a message only says "go on at this point with these values". Even so, a node that can send messages can make another one run its own program with values of its choice, so the nodes of a cluster must trust each other:
 
 - Connections are accepted with a shared secret, the cookie of the cluster (`--cookie`; the default, `cookie1`, is public: change it).
-- With `init_tls` the traffic is encrypted; with `init_tls_verified` the caller also checks the certificate of the node that it calls. The called node does not ask for a certificate of the caller (there are no client certificates).
-- The points where a node continues have no permissions: whoever holds the cookie can address any of them. It is made for a cluster of your own or a permissioned one, not for an open network.
+- With `init_tls` the traffic is encrypted; with `init_tls_verified` the caller also checks the certificate of the node that it calls. Neither of them checks who is calling.
+- With `init_tls_mutual` both ends are checked (see below).
+- The points where a node continues have no permissions of their own: whoever gets into the cluster can address any of them, unless the program checks who is calling (`get_peer`). It is made for a cluster of your own or a permissioned one, not for an open network.
+
+**Mutual TLS** (feature `tls`) is an optional layer: without it nothing changes.
+
+```rust
+tdo! {
+    init_tls_mutual("node-cert.pem", "node-key.pem", "ca.pem");
+    init_node(app())
+}
+```
+
+A node that connects has to use TLS, show a certificate signed by the authority in `ca.pem`, prove that it has its key, say a host name that is in that certificate, and know the cookie. Nothing is served in plain: browsers use `https` and `wss`, and need no certificate. All the nodes of a cluster have to switch at the same time. The identity of a node is its host name, so two nodes in the same host can not be told apart.
+
+The authority is your own, not a public one: nobody gets a certificate unless you sign it. With a public authority in `ca.pem`, anybody could get one.
+
+```bash
+# once: the authority of the cluster. Keep ca-key.pem out of the nodes; ca.pem goes to every node
+openssl req -x509 -newkey rsa:2048 -nodes -keyout ca-key.pem -out ca.pem -days 3650 -subj "/CN=cluster"
+
+# for each host
+openssl req -newkey rsa:2048 -nodes -keyout node-key.pem -out node.csr -subj "/CN=host1"
+openssl x509 -req -in node.csr -CA ca.pem -CAkey ca-key.pem -CAcreateserial -days 365 -out node-cert.pem \
+        -extfile <(printf "subjectAltName=DNS:host1\nbasicConstraints=CA:FALSE\n")
+```
+
+To add a node, sign its certificate; the others do not change. There are no revocation lists: to be able to expel a node, make `ca.pem` the list of the self-signed certificates of the nodes instead of one authority, remove the one of that node and restart the others.
+
+The program decides what each node can ask for:
+
+```rust
+let peer = local(get_peer());   // the host that the certificate of the caller proves
+if peer == "admin.example.com" { shutdown() } else { cempty() }
+```
 
 **Delivery.** A `job` records in its own record any exception raised after it. If it is a `ConnectionError`, the record also holds the node that it waits for: when that node recovers and says hello (`Ping`), the job is launched again and the call is sent. So a failed connection does not lose the message, and delivery between nodes is exactly once. What is left is recovery after a crash, which the checkpoints cover. A `job_task` that was interrupted is executed again from its start (at least once), so what it does must tolerate it: make idempotent the effects that must not be repeated (a payment).
 

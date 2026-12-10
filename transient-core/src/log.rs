@@ -263,7 +263,12 @@ fn recover_it<A: Loggable + Send + Sync + 'static>(mx: Trans<A>) -> Trans<A> {
         match s.get(..2) {
             Some("e/") => {
                 t_drop(2).run(ctx)?;
-                mx.run(ctx)
+                let r = mx.run(ctx);
+                // the last `e/` of the log is the step that was running when the path ended: in a replay of an exception, it is the one that failed
+                if s.len() == 2 {
+                    exception::replayed_step_did_not_fail();
+                }
+                r
             }
             Some("w/") => {
                 t_drop(2).run(ctx)?;

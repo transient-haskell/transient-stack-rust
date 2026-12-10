@@ -77,12 +77,18 @@ whole. What is fair is that this library is young and has few maintainers. The R
   first caught (`e.context()`): the log, and the chain of continuation points that led there, each one with the values logged on the
   way to it. `keep` prints both.
 - `ps`, in the console, shows every thread, whether it is running, dead or waiting for an event, and the line where it was born.
-- The log is the exact input that takes the program to a point with the same values. A fragment captured from a failing node can be
-  replayed in a test (`send_to_closure`).
+- The log is the exact input that takes the program to a point with the same values. An uncaught exception stores its path as one more
+  closure and prints the command that runs it again on a copy of `.tcachedata`: the step that failed runs for real, in one process,
+  with the same values, and with a native backtrace (see "Replaying an uncaught exception" in the README). It says whether it
+  reproduced the failure, whether the program changed its steps, or whether the failure depended on something that the log does not keep.
 - The protocol between nodes is text, readable in a network capture. The stored continuation points are JSON files.
+- The version of the program is checked. The id of each closure is a hash of the path of steps, so it is an implicit fingerprint
+  of the structure. The code inside the steps can change, as the implementation behind a web service API can; changing the steps
+  themselves is reported (see "Changing the program" in the README).
 
 What is missing: the log is positional, so reading it requires the program at hand. A tool that annotates a log with the lines that
-produced it is planned. A fingerprint of the program version in the stored state is also missing.
+produced it is planned. The replay covers `Cloud` programs and what the log holds; it does not repeat what depends on the
+environment of the process.
 
 **[1.9] "Ownership becomes irrelevant: everything goes through `Arc` and `'static`."** That is the constraint of every
 asynchronous runtime: `tokio::spawn` asks for `'static + Send` for the same reason. What crosses a thread, or a suspension point, has
@@ -150,3 +156,69 @@ At the jumps the comparison is with the work that the jump replaces, and there t
 | One event of a stream, in the same thread | 0.3 µs (`parallel` under `threads(0)`) | |
 
 A hop to another node costs a round trip on the network, which is several orders of magnitude above 53 ns.
+
+---
+
+## 2. Security questions, from an AI
+
+Applied to a system like Transient, where several nodes send work to each other, a security review would ask things like:
+
+> - **Authentication [2.1]:** how does a node know that the other one is who it says it is? Is there mutual TLS, shared keys or nothing?
+> - **Authorization [2.2]:** if an authenticated node sends me a computation, what can it ask me to run? Only functions registered beforehand, or anything?
+> - **Untrusted input [2.3]:** the state that arrives over the network or is read from disk (JSON, job logs) is external input. What happens if it is malformed, or tampered with on purpose? A failure here can be a hang, a panic or something worse.
+> - **Compromised node [2.4]:** if a node of the cluster falls into the hands of an attacker, how far does the damage go? Can it impersonate others or resume computations that are not its own?
+> - **Confidentiality and integrity [2.5]:** a protocol in text that is readable in a network capture is convenient for debugging, but anyone who sees the traffic sees the data, and could alter it if there is no encryption or signature.
+
+### Answers
+
+**[2.1] Authentication.** Mutual TLS, as an optional layer.
+
+- A connection between nodes starts with `CLOS <cookie>`. The called node closes the connection if the cookie is not the one of the
+  cluster (`--cookie`). The default, `cookie1`, is public: it has to be changed.
+- With `init_tls` the traffic is encrypted. With `init_tls_verified` the caller also checks that the certificate of the node that it
+  calls is signed by an authority that it trusts and is valid for that host.
+- With `init_tls_mutual` the called node checks the caller too: its certificate has to be signed by the authority of the cluster, and
+  the host that it says it is has to be in that certificate. Nothing is served in plain.
+- Without `init_tls_mutual` the only proof that a caller belongs to the cluster is the cookie, and who it says it is, is not verified.
+
+**[2.2] Authorization.** What travels is not code. The program is in every node, and a message says "go on at this point, of this
+session, with these values". Whoever sends it can only reach the points that the program of the called node has registered, and cannot
+make it run anything else. But the points have no permissions of their own: whoever gets into the cluster can address any of them,
+with the values that it chooses. With mutual TLS the program can ask who is calling (`get_peer`) and decide. The first thing a step
+that receives values from another node does is to validate them, as with any input of a service.
+It is a library for a cluster of your own or a permissioned one, not for an open network, and the README says so.
+
+**[2.3] Untrusted input.**
+
+- **From the network.** The size of a message is limited (`MAX_MESSAGE`, 16 MiB) before memory is reserved for it, and so is the
+  length of its header. A message that does not decode is dropped. So is one for a closure that does not exist.
+- **The values inside a message** are parsed as the type that the step expects. If they do not fit, that parse fails with an
+  exception in the thread of that message, which is reported as any other and does not stop the node. There is a panic there, but it
+  is caught at the top of the thread. It is not a hang and not a memory error: the code of the crates has no `unsafe` apart from the
+  two blocks that watch sockets.
+- **From disk.** A stored closure that is not valid JSON is read as one that does not exist. The files of `.tcachedata` are as
+  trusted as the executable: whoever can write them can make the program replay a log of their choice.
+- It has not been fuzzed. What exists are the tests of the wire format and of the replay, not a campaign of malformed input.
+
+**[2.4] Compromised node.** The honest answer is that it goes far. A node that is in the cluster can:
+
+- make any other node run its own program with values of its choice, at any point that is addressable;
+- send a message to a point of a computation that is not its own, if it can guess the name. The names of the points are hashes of
+  the position in the program, so they are not secret to someone who has the program;
+- flood another node, because nothing limits how many messages it sends.
+
+Without mutual TLS it can also pretend to be any other node. With it, a stolen node only has its own identity: the program can refuse
+it by name, but there are no revocation lists, so its certificate is valid until it expires unless the nodes trust a list of
+certificates from which it is removed.
+
+What it cannot do is run code that is not in the program of the called node, or read what the program does not send back. The
+damage is bounded by what the program does with a value, so the defense is where it is for any service in a cluster: validate the
+values, check who calls, and limit with the network who can connect.
+
+**[2.5] Confidentiality and integrity.** Without TLS, both are missing, and a capture shows the data and lets it be altered. With
+`init_tls` the protocol is the same text inside TLS 1.3 or 1.2 (`rustls`): it is encrypted and protected against alteration on the way,
+and the node refuses a plain connection from another node once TLS is on. Readable in a capture is a property of the development
+setup. In production the text travels encrypted, and for debugging the logs of the closures and the exceptions are enough. What is not
+provided is a signature of each message: the integrity ends at each hop, and a node that retransmits can change what it retransmits.
+The files of `.tcachedata`, and the closure that stores an uncaught exception, are plain JSON with the values of the computation:
+protect the directory as a database.

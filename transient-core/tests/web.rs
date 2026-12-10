@@ -8,7 +8,7 @@ use std::time::{Duration, Instant};
 
 fn cookie_of(response: &str) -> String {
     let i = response.find("state=").expect("a cookie in the response") + 6;
-    response[i..].chars().take_while(|c| c.is_ascii_lowercase()).collect()
+    response[i..].chars().take_while(|c| c.is_ascii_alphanumeric() || *c == '_' || *c == '~').collect()
 }
 
 fn tmp(name: &str) -> std::path::PathBuf {
@@ -39,7 +39,7 @@ fn multiuser_follows_the_responses_of_the_original() {
     // the first call creates the session: the cookie is in the headers, and the message of the next input follows
     let r1 = get(port, "enterw/alice", None, 800);
     let alice = cookie_of(&r1);
-    assert_eq!(alice.len(), 5);
+    assert_eq!(alice.len(), 8);
     let m1 = format!("{{ \"msg\":\"play guessgame\", \"req\":{{\"reqbody\":null,\"reqheaders\":\"\",\"reqtype\":\"GET\",\"requrl\":\"http://127.0.0.1:{port}/guessgame/u\"}}}}");
     assert_eq!(r1, format!("{HEAD_OPEN}Set-Cookie: state={alice}; Path=/\r\n\r\n{}{END}", chunked(&m1)));
 

@@ -1,7 +1,7 @@
 //! Exchange of the lists of nodes between two clusters (`connect'`).
 
 use super::*;
-use net::Pool;
+use net::{peer_may_be, Pool};
 use node::{connection, Node, NodeList};
 
 /// Reconciles the list of nodes of this cluster with that of `remote`, which is already part of other one: all the nodes
@@ -39,6 +39,11 @@ fn interchange(nodes: Vec<Node>, remote: Node) -> Cloud<Vec<Node>> {
         // the calls back to the caller use the connection that it has opened
         let conn = connection(ctx);
         let caller = nodes[0].clone();
+        // with mutual TLS the caller can not take the name, and so the calls, of another node
+        if !peer_may_be(&conn, &caller.host) {
+            println!("refused: the certificate of the caller is not for {}", caller.host);
+            return None;
+        }
         *conn.remote_node.lock().unwrap() = Some(caller.clone());
         let pool = ctx.get::<Arc<Pool>>().expect("connect: use init_node");
         pool.0.lock().unwrap().insert(caller, (*conn).clone());

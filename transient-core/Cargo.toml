@@ -15,6 +15,8 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 # `Instant` and `SystemTime` that work in the browser (they are the ones of std elsewhere)
 web-time = "1"
+# the random session identifiers
+getrandom = "0.2"
 
 # the signals of the process: there are none in the browser
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
@@ -27,6 +29,7 @@ rustls-pki-types = { version = "1", features = ["std"], optional = true }
 # the bridge with the event loop of the browser
 [target.'cfg(target_arch = "wasm32")'.dependencies]
 wasm-bindgen = "0.2"
+getrandom = { version = "0.2", features = ["js"] }
 js-sys = "0.3"
 web-sys = { version = "0.3", features = ["WebSocket", "MessageEvent", "CloseEvent", "Window", "Location", "console"] }
 

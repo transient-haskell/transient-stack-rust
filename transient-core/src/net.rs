@@ -371,12 +371,60 @@ fn tls_on() -> bool {
     false
 }
 
+/// Whether this node has started TLS with certificates in both ends (`init_tls_mutual`)
+fn mutual_tls() -> bool {
+    #[cfg(all(feature = "tls", not(target_arch = "wasm32")))]
+    return tls_mutual_enabled();
+    #[cfg(not(all(feature = "tls", not(target_arch = "wasm32"))))]
+    false
+}
+
+/// Whether the other end of `conn` can be the node of `host`: with mutual TLS, only if its certificate says so
+pub(crate) fn peer_may_be(conn: &Connection, host: &str) -> bool {
+    if !mutual_tls() {
+        return true;
+    }
+    let kind = conn.kind.lock().unwrap().clone();
+    match kind {
+        Some(ConnKind::Net(s)) => s.lock().unwrap().peer_is(host),
+        Some(ConnKind::Self_) => true,
+        _ => false,
+    }
+}
+
+/// The host of the node at the other end of the current connection, as its certificate proves it. With mutual TLS
+/// (`init_tls_mutual`) only: it gives no result without it, or if the connection is not with a node. It is what a program
+/// uses to decide what each node can ask for:
+///
+/// ```ignore
+/// let peer = local(get_peer());
+/// if peer == "admin.example.com" { shutdown() } else { cempty() }
+/// ```
+pub fn get_peer() -> Trans<String> {
+    Trans::new(|ctx| {
+        if !mutual_tls() {
+            return None;
+        }
+        let conn = ctx.get::<Connection>()?;
+        let host = conn.remote_node.lock().unwrap().as_ref()?.host.clone();
+        let kind = conn.kind.lock().unwrap().clone();
+        match kind {
+            Some(ConnKind::Net(s)) if s.lock().unwrap().peer_is(&host) => Some(host),
+            _ => None,
+        }
+    })
+}
+
 /// The first line of a connection tells what it is: a node (`CLOS <cookie> b`) or an HTTP client
 fn serve_connection(stream: Arc<Mutex<Option<TcpStream>>>) -> Trans<()> {
     Trans::new(move |ctx| {
         // a client that does not complete the handshake only loses its own connection
         let tcp = stream.lock().unwrap().take()?;
         let stream = if tls_on() { crate::sched::blocking(|| Stream::accept(tcp)) } else { Stream::accept(tcp) }.ok()?;
+        // with mutual TLS nothing is served in plain, to nodes or to browsers
+        if mutual_tls() && !stream.is_encrypted() {
+            return None;
+        }
         let mut reader = BufReader::new(stream.try_clone().unwrap());
         let mut line = String::new();
         read_ready(&stream, || reader.read_line(&mut line)).ok()?;
@@ -404,6 +452,11 @@ fn serve_connection(stream: Arc<Mutex<Option<TcpStream>>>) -> Trans<()> {
                 _ if line.trim().is_empty() => break,
                 _ => {}
             }
+        }
+        // the cookie says that it is of the cluster; the certificate, that it is the node that it says
+        if mutual_tls() && !stream.peer_is(&host) {
+            let _ = (&stream).write_all(b"NOK");
+            return None;
         }
         (&stream).write_all(b"OK").ok()?;
         let my = ctx.get::<MyNode>().expect("listen: use init_node").0.clone();

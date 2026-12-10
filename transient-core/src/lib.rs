@@ -60,7 +60,7 @@ pub use net::*;
 pub use node::*;
 pub use stream::Stream;
 #[cfg(all(feature = "tls", not(target_arch = "wasm32")))]
-pub use tls::{init_tls, init_tls_default, init_tls_verified, tls_enabled};
+pub use tls::{init_tls, init_tls_default, init_tls_mutual, init_tls_verified, tls_enabled, tls_mutual_enabled};
 pub use utils::*;
 pub use web::*;
 pub use wormhole::*;

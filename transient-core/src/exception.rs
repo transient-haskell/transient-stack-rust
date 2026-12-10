@@ -25,13 +25,77 @@ pub struct SomeException {
     text: Arc<str>,
     at: Arc<str>,
     context: Option<Arc<str>>,
+    repro: Option<Repro>,
+}
+
+/// What is needed to run again the path that led to an exception: the closure where its log starts, the log since there and the
+/// hash of the steps that it went through
+#[derive(Clone)]
+pub(crate) struct Repro {
+    prev: String,
+    session: String,
+    log: String,
+    hash: i64,
+}
+
+impl Repro {
+    /// The path of `ctx`, if it runs in a node with closures
+    fn of(ctx: &Ctx) -> Option<Repro> {
+        ctx.get::<Arc<Closures>>()?;
+        let p = ctx.get::<PrevClos>()?;
+        let session = p.new_session.clone().unwrap_or_else(|| get_sess_closure(&p.prev).0);
+        Some(Repro { prev: p.prev.clone(), session, log: ctx.log.part_log.render(), hash: ctx.log.hash })
+    }
+
+    /// The name of the closure that stores this path. The `x` keeps it apart from the continuation point of the same hash,
+    /// which may be alive and would be overwritten
+    fn name(&self) -> String {
+        format!("x{}", self.hash)
+    }
+
+    fn key(&self) -> String {
+        k_local_clos(&self.session, &self.name())
+    }
+
+    /// Stores the path as a closure that follows the last one of the chain, so that `replay` can run it again
+    fn store(&self, table: &Closures) {
+        let closure = LocalClosure {
+            session: self.session.clone(),
+            clos: self.name(),
+            prev: self.prev.clone(),
+            local_log: LogB::from(self.log.clone()),
+            collected: None,
+            source: None,
+            evar: None,
+            live: false,
+            caller: None,
+            visits: 1,
+            cont: None,
+        };
+        table.write(self.key(), closure);
+        table.flush();
+    }
+}
+
+/// The hash of the path that this process is replaying (`replay`), to tell whether the program is still the one that failed
+pub(crate) static REPLAYING: std::sync::Mutex<Option<i64>> = std::sync::Mutex::new(None);
+
+/// The step where the replayed path ended has run again and it has not failed: the failure depended on something that the log does not have
+pub(crate) fn replayed_step_did_not_fail() {
+    if REPLAYING.lock().unwrap().is_some() {
+        println!(
+            "\n  replay: the step that failed has run again without failing. It depends on something that the log does not keep:\n\
+             \x20 the time, random numbers, files, the network, a global variable, other threads (the order of their events),\n\
+             \x20 or the arguments, the environment variables and the state that `init_node` builds from them"
+        );
+    }
 }
 
 impl SomeException {
     #[track_caller]
     pub fn new<E: Any + Send + Sync + std::fmt::Debug>(e: E) -> Self {
         let at = std::panic::Location::caller().to_string().into();
-        SomeException { text: format!("{e:?}").into(), value: Arc::new(e), at, context: None }
+        SomeException { text: format!("{e:?}").into(), value: Arc::new(e), at, context: None, repro: None }
     }
 
     /// The line of the program where it was thrown
@@ -48,6 +112,7 @@ impl SomeException {
     pub(crate) fn caught_in(mut self, ctx: &Ctx) -> Self {
         if self.context.is_none() {
             self.context = Some(context_of(ctx).into());
+            self.repro = Repro::of(ctx);
         }
         self
     }
@@ -292,11 +357,30 @@ pub fn throw<E: Any + Send + Sync + std::fmt::Debug>(e: E) -> ! {
 /// The first handler of `keep` and `keep_all`: prints what nobody has stopped
 pub(crate) fn print_unhandled() -> Trans<()> {
     on_exception(|e: SomeException| {
-        lift(move || {
+        Trans::new(move |ctx| {
             println!("{:?}: {e}\n  at {}", thread::current().id(), e.at());
             if let Some(c) = e.context() {
                 println!("  {}", c.replace('\n', "\n  "));
             }
+            let replaying = *REPLAYING.lock().unwrap();
+            match (&e.repro, replaying) {
+                (Some(r), Some(expected)) if r.hash == expected => println!("  replay: reproduced"),
+                (Some(r), Some(expected)) => println!("  replay: the program has changed its steps (hash {}, the original had {expected})", r.hash),
+                (Some(r), None) => {
+                    r.store(&closures(ctx));
+                    if let (Ok(exe), Some(node)) = (std::env::current_exe(), ctx.get::<node::MyNode>()) {
+                        println!(
+                            "  replay: mkdir -p /tmp/replay && cp -r .tcachedata /tmp/replay/ && cd /tmp/replay && RUST_BACKTRACE=1 {} --start {}:{} --replay {}",
+                            exe.display(),
+                            node.0.host,
+                            node.0.port + 1,
+                            r.key()
+                        );
+                    }
+                }
+                _ => {}
+            }
+            Some(())
         })
     })
 }

@@ -67,6 +67,18 @@ impl Stream {
         }
     }
 
+    /// Whether the other end showed a certificate for `host`. Never in a plain connection
+    pub(crate) fn peer_is(&self, host: &str) -> bool {
+        match &self.0 {
+            Inner::Plain(_) => {
+                let _ = host;
+                false
+            }
+            #[cfg(all(feature = "tls", not(target_arch = "wasm32")))]
+            Inner::Tls(s) => s.peer_is(host),
+        }
+    }
+
     /// Another handle of the same connection
     pub fn try_clone(&self) -> io::Result<Stream> {
         match &self.0 {

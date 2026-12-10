@@ -247,20 +247,14 @@ fn send_cookies(ctx: &mut Ctx, conn: &Connection) {
     }
 }
 
-/// A new session identifier: five lowercase letters (`genSessionId`)
+/// A new session identifier (`genSessionId`): 8 characters of URL-safe base64 taken from the random generator of the
+/// system (48 bits), so nobody can guess the session of another user. The alphabet has `~` instead of `-`, which
+/// separates the closure and the session in a key.
 pub fn gen_session_id() -> String {
-    use std::sync::atomic::{AtomicU64, Ordering};
-    static SEED: AtomicU64 = AtomicU64::new(0);
-    let t = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_nanos() as u64);
-    let mut x = t ^ SEED.fetch_add(0x9E37_79B9_7F4A_7C15, Ordering::Relaxed) ^ (gen_new_id() as u64).wrapping_mul(0xD6E8_FEB8_6659_FD93);
-    (0..5)
-        .map(|_| {
-            x ^= x << 13;
-            x ^= x >> 7;
-            x ^= x << 17;
-            (b'a' + (x % 26) as u8) as char
-        })
-        .collect()
+    const ALPHABET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_~";
+    let mut bytes = [0u8; 8];
+    getrandom::getrandom(&mut bytes).expect("no random generator in the system");
+    bytes.iter().map(|b| ALPHABET[(b & 63) as usize] as char).collect()
 }
 
 /// The session of the path, if it is not set yet, is `session` (`setSession`)

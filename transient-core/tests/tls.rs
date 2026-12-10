@@ -193,3 +193,94 @@ fn the_verified_mode_checks_the_certificate() {
     std::thread::sleep(Duration::from_secs(3));
     assert!(out.lock().unwrap().is_empty(), "the call was answered by a node with a certificate that is not trusted");
 }
+
+fn openssl(args: &[&str]) {
+    let st = Command::new("openssl").args(args).output().expect("the command openssl is needed to make the certificates of the tests");
+    assert!(st.status.success(), "openssl: {}", String::from_utf8_lossy(&st.stderr));
+}
+
+/// The authority of a cluster: (certificate, key)
+fn authority(dir: &Path, name: &str) -> (PathBuf, PathBuf) {
+    let (cert, key) = (dir.join(format!("{name}.pem")), dir.join(format!("{name}-key.pem")));
+    let subject = format!("/CN={name}");
+    openssl(&["req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "2", "-subj", &subject, "-keyout", key.to_str().unwrap(), "-out", cert.to_str().unwrap()]);
+    (cert, key)
+}
+
+/// The certificate of the node of `127.0.0.1`, signed by an authority: (certificate, key)
+fn signed(dir: &Path, name: &str, ca: &(PathBuf, PathBuf)) -> (PathBuf, PathBuf) {
+    let file = |ext: &str| dir.join(format!("{name}.{ext}"));
+    let (cert, key, request, extensions) = (file("pem"), file("key"), file("csr"), file("ext"));
+    std::fs::write(&extensions, "subjectAltName=DNS:localhost,IP:127.0.0.1\nbasicConstraints=CA:FALSE\n").unwrap();
+    let s = |p: &PathBuf| p.to_str().unwrap().to_string();
+    let subject = format!("/CN={name}");
+    openssl(&["req", "-newkey", "rsa:2048", "-nodes", "-subj", &subject, "-keyout", &s(&key), "-out", &s(&request)]);
+    openssl(&["x509", "-req", "-days", "2", "-in", &s(&request), "-CA", &s(&ca.0), "-CAkey", &s(&ca.1), "-CAcreateserial", "-out", &s(&cert), "-extfile", &s(&extensions)]);
+    (cert, key)
+}
+
+/// What the node at `port` answers to a TLS client that says it is the node of `host`, with a certificate or without it
+fn say_node(port: u16, host: &str, cert: Option<&(PathBuf, PathBuf)>) -> String {
+    let mut c = Command::new("timeout");
+    c.args(["3", "openssl", "s_client", "-quiet", "-connect", &format!("127.0.0.1:{port}")]);
+    if let Some((cert, key)) = cert {
+        c.arg("-cert").arg(cert).arg("-key").arg(key);
+    }
+    let mut child = c.stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::null()).spawn().unwrap();
+    let mut input = child.stdin.take().unwrap();
+    let _ = input.write_all(format!("CLOS cookie1 b \r\nHost: {host}\r\nPort: 9999\r\n\r\n").as_bytes());
+    let o = child.wait_with_output().unwrap();
+    drop(input);
+    String::from_utf8_lossy(&o.stdout).to_string()
+}
+
+/// `init_tls_mutual`: the calls work between nodes with a certificate of the authority, and nobody else gets in
+#[test]
+fn the_mutual_mode_checks_who_calls() {
+    let _one = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
+    let d = dir("mutual");
+    let ca = authority(&d, "cluster");
+    let node = signed(&d, "node", &ca);
+    let stranger = signed(&d, "stranger", &authority(&d, "another"));
+
+    init_tls_mutual(node.0.clone(), node.1.clone(), ca.0.clone()).run(&mut Ctx::new());
+    let out = run_in_four_nodes(10271, calls);
+    assert_eq!(wait_for(&out, 1), vec![("HELLO".to_string(), "WORLD".to_string())]);
+
+    assert_eq!(say_node(10272, "127.0.0.1", Some(&node)), "OK");
+    assert_eq!(say_node(10272, "127.0.0.1", None), "NOK", "a node without certificate got in");
+    assert_eq!(say_node(10272, "10.0.0.1", Some(&node)), "NOK", "a node took the name of another");
+    assert_ne!(say_node(10272, "127.0.0.1", Some(&stranger)), "OK", "a certificate of another authority got in");
+
+    // nothing in plain, but a browser, that has no certificate, gets in with https
+    let get = |url: &str| {
+        let o = Command::new("curl").args(["-sk", "-m", "5", "-o", "/dev/null", "-w", "%{http_code}", url]).output().expect("curl");
+        String::from_utf8_lossy(&o.stdout).to_string()
+    };
+    let https = get("https://127.0.0.1:10272/index.html");
+    assert!(https == "200" || https == "404", "https: {https}");
+    assert_eq!(get("http://127.0.0.1:10272/index.html"), "000", "plain http was served");
+}
+
+/// With mutual TLS the program knows which node calls it (`get_peer`), and two clusters can exchange their nodes (`connect`)
+#[test]
+fn the_mutual_mode_tells_who_calls() {
+    let _one = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
+    let d = dir("peer");
+    let ca = authority(&d, "cluster");
+    let node = signed(&d, "node", &ca);
+    init_tls_mutual(node.0, node.1, ca.0).run(&mut Ctx::new());
+
+    let out = run_in_four_nodes(10281, |nodes: Vec<Node>, out: Arc<Mutex<Vec<(String, usize)>>>| {
+        let n1 = nodes[1].clone();
+        cdo! {
+            [n1, out]
+            let _go = go();
+            let peer = run_at(n1.clone(), local(get_peer()));
+            connect(n1.clone());
+            let known = local(get_nodes());
+            on_all(lift({ let (out, peer, known) = (out.clone(), peer.clone(), known.len()); move || out.lock().unwrap().push((peer.clone(), known)) }))
+        }
+    });
+    assert_eq!(wait_for(&out, 1), vec![("127.0.0.1".to_string(), 2)]);
+}

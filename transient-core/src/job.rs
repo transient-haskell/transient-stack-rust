@@ -106,10 +106,31 @@ pub(crate) fn finish_job(ctx: &mut Ctx) {
 ///
 /// Only `init_node` and `init_node_def` call it, first thing, in every node: it is not public, so there is exactly one per node.
 pub(crate) fn run_jobs() -> Cloud<()> {
-    fork_cloud(cdo! {
+    let jobs = cdo! {
         let _jobs = local(option("jobs", "manage jobs"));
         let _exec = local(option1("exec", "execute jobs for this node"));
         local(start_jobs()) | local(comm_jobs()) | ping_nodes()
+    };
+    // `replay` hangs from the same fork: it does not add a step to the program
+    fork_cloud(jobs | run_replay())
+}
+
+/// Runs again the path of an exception that nobody caught, when the console gets `replay <closure>`: the message that `keep`
+/// prints for the exception has the command (see `print_unhandled`).
+fn run_replay() -> Cloud<()> {
+    cdo! {
+        let _replay = local(option("replay", "run again the path of an uncaught exception"));
+        let key = local(input::<String>("closure? "));
+        local(start_replay(key))
+    }
+}
+
+fn start_replay(key: String) -> Trans<()> {
+    Trans::new(move |ctx| {
+        let (_, name) = get_sess_closure(&key);
+        *REPLAYING.lock().unwrap() = name.trim_start_matches('x').parse().ok();
+        replay_closure(ctx, &key);
+        None
     })
 }
 
@@ -158,15 +179,21 @@ fn launch_jobs_for_node(node: &Node) -> Trans<()> {
         let mut jobs = table.jobs_for(&node);
         jobs.reverse();
         for job in jobs {
-            let (session, clos) = get_sess_closure(&job.closure);
-            let (logs, target) = get_closure_log(&table, &session, &clos);
             ctx.set(job.clone());
-            let conn = ctx.get::<Connection>().map(|c| (*c).clone());
-            let ev = target.evar.expect("launch jobs: closure 0 is not alive");
-            ev.write(Message { last: false, logs, session, clos: "0".into(), from_remote: false, conn, to_respond: None, headers: None });
+            replay_closure(ctx, &job.closure);
         }
         None
     })
+}
+
+/// Sends to the closure 0 the log that leads to the closure `key`, so that the program is replayed up to there
+fn replay_closure(ctx: &mut Ctx, key: &str) {
+    let table = closures(ctx);
+    let (session, clos) = get_sess_closure(key);
+    let (logs, target) = get_closure_log(&table, &session, &clos);
+    let conn = ctx.get::<Connection>().map(|c| (*c).clone());
+    let ev = target.evar.expect("replay: closure 0 is not alive");
+    ev.write(Message { last: false, logs, session, clos: "0".into(), from_remote: false, conn, to_respond: None, headers: None });
 }
 
 /// `(abduce >> x >> empty) <|> return ()` logged: runs `x` aside and goes on (`forkCloud`)
