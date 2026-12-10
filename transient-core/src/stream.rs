@@ -38,9 +38,8 @@ impl Stream {
 
     /// The socket of a client that connected to this node: if it starts with a TLS handshake (the byte `0x16`) and TLS is on, the
     /// handshake is done (`maybeTLSServerHandshake`). Anything else is plain
-    #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn accept(tcp: TcpStream) -> io::Result<Stream> {
-        #[cfg(feature = "tls")]
+        #[cfg(all(feature = "tls", not(target_arch = "wasm32")))]
         if crate::tls::tls_enabled() {
             let mut first = [0u8; 1];
             if tcp.peek(&mut first)? == 1 && first[0] == 0x16 {

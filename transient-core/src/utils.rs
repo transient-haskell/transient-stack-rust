@@ -69,8 +69,7 @@ fn init_web_app_with<A: Loggable + Send + Sync + 'static>(table: Closures, node:
 /// alternative of the program: `input_nodes() | app`.
 ///
 /// * `nodes` lists the known nodes.
-/// * `add <host> <port> <y|n>` adds a node. `y` is for connecting to it to exchange the lists of nodes (`connect'`),
-///   which is not ported yet: the node is added anyway.
+/// * `add <host> <port> <y|n>` adds a node. With `y` it connects to it to exchange the lists of nodes (`connect`).
 pub fn input_nodes<A: Loggable + Clone + Send + Sync + 'static>() -> Cloud<A> {
     list_nodes() | add_new()
 }
@@ -93,16 +92,16 @@ fn add_new<A: Send + 'static>() -> Cloud<A> {
         let host = local(input::<String>("Hostname of the node (none): "));
         let port = local(input::<u16>("port? "));
         let connectit = local(input::<char>("connect to the node to interchange node lists? (n) "));
-        local(tdo! {
-            [host]
-            add_nodes(vec![create_node(&host, port)]);
-            lift(move || {
-                println!("Added node: {host}:{port}");
-                if connectit == 'y' {
-                    println!("(connecting to exchange the lists of nodes is not supported: the node is added only)");
-                }
+        let node = local(lift({ let host = host.clone(); move || create_node(&host, port) }));
+        if connectit == 'y' {
+            connect(node.clone())
+        } else {
+            local(tdo! {
+                [node]
+                add_nodes(vec![node.clone()]);
+                lift(move || println!("Added node: {}:{}", node.host, node.port))
             })
-        });
+        };
         cempty::<A>()
     }
 }

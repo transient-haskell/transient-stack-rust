@@ -545,6 +545,9 @@ fn receive1(is_teleport: bool, ev: EVar<Message>, key: String) -> Trans<()> {
 /// and so must be their sessions
 fn take_message(adopt_session: bool, ev: EVar<Message>, key: String, m: Message) -> Trans<()> {
     let logs = m.logs.clone();
+    // a request of another node arrives at the root closure, from the network or from the storage (a job that is launched
+    // again): the execution goes on in the session of the caller (see `caller_session`). The web sessions are not adopted
+    let request_of_node = key == CLOS0 && m.session.contains('~');
     let prelude = Trans::new(move |ctx| {
         if m.last {
             // each visit of a run expects its own final message: the subscription is removed when the last one arrives
@@ -573,6 +576,10 @@ fn take_message(adopt_session: bool, ev: EVar<Message>, key: String, m: Message)
         }
         if let Some(h) = &m.headers {
             ctx.set(h.clone());
+        }
+        if request_of_node {
+            let prev = ctx.get::<PrevClos>().expect("receive1");
+            ctx.set(PrevClos { new_session: Some(m.session.clone()), ..(*prev).clone() });
         }
         // a closure within an applicative term can not be the last one: the other term would not be resolved
         if m.from_remote {

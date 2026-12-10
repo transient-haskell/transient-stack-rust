@@ -14,6 +14,7 @@ use std::time::Duration;
 
 mod back;
 mod collect;
+mod connect;
 mod console;
 mod data;
 mod evar;
@@ -44,6 +45,7 @@ mod sched;
 mod tree;
 pub use back::*;
 pub use collect::*;
+pub use connect::*;
 pub use console::*;
 pub use data::*;
 pub use evar::*;
@@ -718,6 +720,8 @@ where
         // the log and the hash at the start of the node. Entering the node advances the hash, so the nodes nested in the
         // first term do not repeat the path of this one
         let seg0 = ctx.log.part_log.0.clone();
+        // what remains to be replayed at the start of the node
+        let buffer0: Option<Arc<str>> = ctx.log.recover.then(|| get_parse_buffer().run(ctx).unwrap_or_default().into());
         let h0 = hash_step(ctx.log.hash, HASH_NODE);
         ctx.log.hash = h0;
         let n0 = seg0.len();
@@ -771,9 +775,9 @@ where
         };
 
         let fparallel = {
-            let (f, r1, r2, join, claim, run_sync) = (f.clone(), r1.clone(), r2.clone(), join.clone(), claim.clone(), run_sync.clone());
+            let (f, r1, r2, join, claim, run_sync, buffer0) = (f.clone(), r1.clone(), r2.clone(), join.clone(), claim.clone(), run_sync.clone(), buffer0.clone());
             tdo! {
-                [f, r1, r2, join, claim, run_sync]
+                [f, r1, r2, join, claim, run_sync, buffer0]
                 let x = a.clone();
                 Trans::new(move |ctx| {
                     let ld = added_since(ctx, n0);
@@ -795,7 +799,10 @@ where
                             // the marker of the statement of the first term is still in the buffer in front of what it wrote
                             let marked = format!("e/{own}");
                             let skip = if buffer.starts_with(&marked) { &marked } else { &own };
-                            if !skip.is_empty() && buffer.starts_with(skip.as_str()) {
+                            // a first term that read its value from this buffer has nothing left to skip: what follows
+                            // can have the same text (e.g. two terms that return `()`)
+                            let consumed = buffer0.as_deref() == Some(format!("{own}{buffer}").as_str());
+                            if !consumed && !skip.is_empty() && buffer.starts_with(skip.as_str()) {
                                 t_drop(skip.chars().count()).run(ctx);
                             }
                             (*run_sync)(ctx, ld.len())

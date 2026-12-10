@@ -59,6 +59,7 @@ fn call_node<A: Send + 'static>(node: Node, comp: Trans<A>) -> Trans<A> {
             // a new call to another node is not the response to whoever called this one: the `ClosToRespond` of
             // a request that has not been answered must not be the destination closure of the first teleport
             Trans::new(move |ctx| {
+                caller_session(ctx, &my);
                 ctx.del::<ClosToRespond>();
                 let c = mconnect(node.clone()).run(ctx)?;
                 *c.remote_node.lock().unwrap() = Some(node.clone());
@@ -78,6 +79,20 @@ fn call_node<A: Send + 'static>(node: Node, comp: Trans<A>) -> Trans<A> {
         };
         sandbox_data::<ClosToRespond, _>(sandbox_data::<Connection, _>(body)).run(ctx)
     })
+}
+
+/// The closures of a call have the same name and session in the two nodes. The names depend only on the position in the
+/// program, so a node that calls from the session 0 starts the session `host:port~0`: otherwise its closures would be the
+/// same than the ones that it creates when it serves a call of other node at the same point of the program. The called
+/// node adopts the session when the request arrives (`callerSession`).
+fn caller_session(ctx: &mut Ctx, my: &Node) {
+    let prev = ctx.get::<PrevClos>().expect("wormhole: no execution state");
+    let session = prev.new_session.clone().unwrap_or_else(|| get_sess_closure(&prev.prev).0);
+    if session == "0" && !is_browser_instance() {
+        // `-` separates the parts of the key of a closure and of a jump between sessions
+        let own = format!("{}:{}~{session}", my.host.replace('-', "_"), my.port);
+        ctx.set(PrevClos { new_session: Some(own), ..(*prev).clone() });
+    }
 }
 
 /// Moves the execution to the other end of the connection; a second `teleport` brings it back
