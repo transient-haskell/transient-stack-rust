@@ -339,8 +339,13 @@ pub(crate) fn reconnect_if_closed(ctx: &mut Ctx, conn: &Connection) {
     let my = ctx.get::<MyNode>().expect("reconnect: use init_node").0.clone();
     let stream = open_socket(&my, &node);
     *conn.kind.lock().unwrap() = Some(ConnKind::Net(Arc::new(Mutex::new(stream.try_clone().unwrap()))));
-    pool.0.lock().unwrap().insert(node, conn.clone());
+    pool.0.lock().unwrap().insert(node.clone(), conn.clone());
     watch_connection(ctx, conn, stream, pool);
+    // The link is back: the peer just accepted our connection, so it is up. If this node
+    // has jobs waiting for it (a send that failed while the link was down), they can be
+    // launched now. A local mailbox write — no network traffic, and the peer learns of us
+    // from this very connection (`serve_connection` puts a `Ping` of its own).
+    put_mailbox(Ping(node));
 }
 
 /// Accepts connections from other nodes and reads their messages (`listen`). It never returns a result.
@@ -406,6 +411,10 @@ fn serve_connection(stream: Arc<Mutex<Option<TcpStream>>>) -> Trans<()> {
             }
         }
         (&stream).write_all(b"OK").ok()?;
+        // The peer just proved it is alive by connecting to us: if this node has jobs
+        // waiting for it (a send that failed while the link was down), they can be launched
+        // now. A local mailbox write — no network traffic; `commJobs` consumes it.
+        put_mailbox(Ping(Node { host: host.clone(), port }));
         let my = ctx.get::<MyNode>().expect("listen: use init_node").0.clone();
         let conn = Connection {
             id: gen_new_id(),
