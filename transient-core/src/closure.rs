@@ -319,16 +319,16 @@ impl Closures {
                 self.dirty.lock().unwrap().closures.insert(key.clone());
             }
             let stored = Stored { session: lc.session, clos: lc.clos, prev: lc.prev, log: lc.local_log.render(), collected: lc.collected.as_ref().map(|c| c.iter().map(LogB::render).collect()), source: lc.source, caller: lc.caller };
-            write_atomically(&dir.join(&key), &serde_json::to_string(&stored).unwrap());
+            write_atomically(&dir.join(fs_key(&key)), &serde_json::to_string(&stored).unwrap());
             self.serialised.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         }
         for closure in jobs {
             if let Some(job) = self.jobs.lock().unwrap().get(&closure).cloned() {
-                write_atomically(&dir.join("jobs").join(&closure), &serde_json::to_string(&job).unwrap());
+                write_atomically(&dir.join("jobs").join(fs_key(&closure)), &serde_json::to_string(&job).unwrap());
             }
         }
         for closure in removed {
-            let _ = std::fs::remove_file(dir.join("jobs").join(closure));
+            let _ = std::fs::remove_file(dir.join("jobs").join(fs_key(&closure)));
         }
         let (now, last) = (Instant::now(), std::mem::replace(&mut *self.last_sync.lock().unwrap(), Instant::now()));
         self.clear_cold(now, last);
@@ -392,7 +392,7 @@ impl Closures {
             e.last_access = Instant::now();
             return Some(e.lc.clone());
         }
-        let text = std::fs::read_to_string(self.dir.as_ref()?.join(key)).ok()?;
+        let text = std::fs::read_to_string(self.dir.as_ref()?.join(fs_key(key))).ok()?;
         let s: Stored = serde_json::from_str(&text).ok()?;
         let lc = LocalClosure { session: s.session, clos: s.clos, prev: s.prev, local_log: LogB::from(s.log), collected: s.collected.map(|c| c.into_iter().map(LogB::from).collect()), source: s.source, evar: None, live: false, caller: s.caller, visits: 1, cont: None };
         // someone may have written it while the file was read: that one is newer than the file
@@ -468,14 +468,43 @@ impl Drop for Closures {
     }
 }
 
+/// Closure keys embed node addresses (`host:port`); `:` is invalid in Windows file names.
+/// Encode the characters that are not portable so the same key always maps to the same file.
+fn fs_key(key: &str) -> String {
+    key.chars()
+        .map(|c| match c {
+            ':' | '<' | '>' | '"' | '|' | '?' | '*' => format!("%{:02X}", c as u32),
+            _ => c.to_string(),
+        })
+        .collect()
+}
+
 /// Written to a temporary file and renamed: a node killed while writing leaves the previous version
 fn write_atomically(file: &std::path::Path, text: &str) {
-    let tmp = file.with_file_name(format!(".{}.tmp", file.file_name().unwrap().to_string_lossy()));
-    let f = std::fs::File::create(&tmp).expect("write closure");
-    std::io::Write::write_all(&mut &f, text.as_bytes()).expect("write closure");
-    f.sync_all().expect("write closure");
-    std::fs::rename(tmp, file).expect("write closure");
-    // the rename is durable only when the directory is
+    // unique tmp name per call (pid + counter): two threads flushing at once must not
+    // share the same temporary file; on Windows renaming an open or raced file fails.
+    static COUNTER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let n = COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let tmp = file.with_file_name(format!(".{}.{}.tmp", std::process::id(), n));
+    {
+        let f = std::fs::File::create(&tmp).expect("write closure");
+        std::io::Write::write_all(&mut &f, text.as_bytes()).expect("write closure");
+        f.sync_all().expect("write closure");
+    } // the handle is closed before the rename
+    let mut last = None;
+    for attempt in 0..5 {
+        match std::fs::rename(&tmp, file) {
+            Ok(_) => { last = None; break; }
+            Err(e) => { last = Some(e); std::thread::sleep(std::time::Duration::from_millis(50)); }
+        }
+    }
+    if let Some(e) = last {
+        let _ = std::fs::remove_file(&tmp);
+        panic!("write closure: {e} (tmp={:?} file={:?})", tmp, file);
+    }
+    // the rename is durable only when the directory is; Windows does not support
+    // syncing a directory handle (Access Denied), so it is skipped there.
+    #[cfg(not(windows))]
     std::fs::File::open(file.parent().expect("write closure")).and_then(|d| d.sync_all()).expect("write closure");
 }
 

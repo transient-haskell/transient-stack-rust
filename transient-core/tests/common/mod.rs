@@ -9,9 +9,21 @@ use std::sync::mpsc::{channel, Receiver};
 use std::time::{Duration, Instant};
 
 pub fn example(name: &str) -> PathBuf {
-    // target/debug/deps/restart-xxxx -> target/debug/examples/<name>
+    // The standard layout is target/debug/deps/<test> -> ../examples/<name>, but the
+    // artifacts do not always live under `deps` (and Windows executables carry the .exe
+    // extension, which Command::new with an explicit path does not add): walk up from the
+    // test binary until an `examples/<name>[.exe]` is found
     let exe = std::env::current_exe().unwrap();
-    exe.parent().unwrap().parent().unwrap().join("examples").join(name)
+    let mut dir = exe.parent();
+    while let Some(d) = dir {
+        for cand in [d.join("examples").join(name), d.join("examples").join(format!("{name}.exe"))] {
+            if cand.exists() {
+                return cand;
+            }
+        }
+        dir = d.parent();
+    }
+    panic!("run `cargo build --examples` first: no examples/{name} found above {exe:?}")
 }
 
 /// A child process that is killed when the test ends, also if it fails
