@@ -82,7 +82,8 @@ pub(crate) static REPLAYING: std::sync::Mutex<Option<i64>> = std::sync::Mutex::n
 
 /// The step where the replayed path ended has run again and it has not failed: the failure depended on something that the log does not have
 pub(crate) fn replayed_step_did_not_fail() {
-    if REPLAYING.lock().unwrap().is_some() {
+    // said once: several steps of a path may end at the end of the log (`run_at` and the step inside it)
+    if REPLAYING.lock().unwrap().take().is_some() {
         println!(
             "\n  replay: the step that failed has run again without failing. It depends on something that the log does not keep:\n\
              \x20 the time, random numbers, files, the network, a global variable, other threads (the order of their events),\n\
@@ -362,7 +363,8 @@ pub(crate) fn print_unhandled() -> Trans<()> {
             if let Some(c) = e.context() {
                 println!("  {}", c.replace('\n', "\n  "));
             }
-            let replaying = *REPLAYING.lock().unwrap();
+            // once the replayed path has failed the replay is over: the step has not "run without failing"
+            let replaying = REPLAYING.lock().unwrap().take();
             match (&e.repro, replaying) {
                 (Some(r), Some(expected)) if r.hash == expected => println!("  replay: reproduced"),
                 (Some(r), Some(expected)) => println!("  replay: the program has changed its steps (hash {}, the original had {expected})", r.hash),
@@ -374,7 +376,8 @@ pub(crate) fn print_unhandled() -> Trans<()> {
                             exe.display(),
                             node.0.host,
                             node.0.port + 1,
-                            r.key()
+                            // the command line splits its arguments at `:`, and a session that comes from a node has them
+                            r.key().replace(':', "%3A")
                         );
                     }
                 }

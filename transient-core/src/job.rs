@@ -127,6 +127,7 @@ fn run_replay() -> Cloud<()> {
 
 fn start_replay(key: String) -> Trans<()> {
     Trans::new(move |ctx| {
+        let key = key.replace("%3A", ":");
         let (_, name) = get_sess_closure(&key);
         *REPLAYING.lock().unwrap() = name.trim_start_matches('x').parse().ok();
         replay_closure(ctx, &key);
