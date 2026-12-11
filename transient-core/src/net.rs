@@ -190,7 +190,7 @@ pub(crate) fn process_message(ctx: &mut Ctx, w: Wire) {
     let w = match jump {
         Some((source, new_session)) => {
             let source_key = k_local_clos(&source, &w.clos_to);
-            let Some(cl) = table.read(&source_key) else { return end_unserved(&conn) };
+            let Some(cl) = table.read(&source_key) else { return not_found(&conn, &source_key) };
             table.write(k_local_clos(&new_session, &w.clos_to), LocalClosure { session: new_session.clone(), source: Some(source_key), ..cl.clone() });
             if let Some(p) = ctx.get::<PrevClos>() {
                 ctx.set(PrevClos { prev: cl.prev.clone(), ..(*p).clone() });
@@ -209,7 +209,7 @@ pub(crate) fn process_message(ctx: &mut Ctx, w: Wire) {
     }
     // a message for a closure that does not exist (it was consumed, or the name is invented) is dropped: no computation
     // serves the request, so its response ends here
-    let Some(lc) = table.read(&key) else { return end_unserved(&conn) };
+    let Some(lc) = table.read(&key) else { return not_found(&conn, &key) };
     // a closure that is not alive (the node was restarted) is reached from the nearest one that is, replaying the
     // log of the closures in between
     let (mut logs, target) = if lc.live { (Vec::new(), lc) } else { get_closure_log(&table, &w.sess_to, &w.clos_to) };
@@ -225,6 +225,16 @@ pub(crate) fn process_message(ctx: &mut Ctx, w: Wire) {
         to_respond: Some(ClosToRespond(k_local_clos(&w.sess_from, &w.clos_from))),
         headers: ctx.get::<HttpHeaders>().map(|h| (*h).clone()),
     });
+}
+
+/// A message for a closure that does not exist. From another node it is reported: it is how two nodes that run
+/// different versions of the program find out. By HTTP it is the usual end of an endpoint already consumed.
+fn not_found(conn: &Connection, key: &str) {
+    if matches!(*conn.kind.lock().unwrap(), Some(ConnKind::Net(_))) {
+        let caller = conn.remote_node.lock().unwrap().as_ref().map_or_else(|| "?".to_string(), |n| format!("{}:{}", n.host, n.port));
+        eprintln!("closure not found: {key}, called by {caller}. It was already consumed, or that node runs a version of the program with different steps");
+    }
+    end_unserved(conn)
 }
 
 /// A request that no computation serves: if it came by HTTP, its response ends empty
