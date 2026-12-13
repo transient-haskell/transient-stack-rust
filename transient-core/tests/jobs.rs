@@ -57,3 +57,32 @@ fn a_job_task_is_closed_when_its_computation_ends() {
     assert_eq!(seen, vec![1, 0]);
     assert_eq!(last, 0);
 }
+
+fn closures_of_a_new_node() -> Arc<Closures> {
+    let mut ctx = Ctx::new();
+    init_node_at(node()).run(&mut ctx);
+    get_closures().run(&mut ctx).unwrap()
+}
+
+/// Several `Ping`s of a node can arrive at once: the job that waits for it is launched only once
+#[test]
+fn a_job_is_claimed_only_once() {
+    let table = closures_of_a_new_node();
+    let (owner, down) = (node(), create_node("127.0.0.1", 9742));
+    table.write_job(Job { closure: "claimed-once".into(), node: down.clone(), error: None, scoped: false });
+    assert_eq!(table.claim_jobs(&down, &owner).len(), 1);
+    assert_eq!(table.claim_jobs(&down, &owner).len(), 0);
+    table.remove_job("claimed-once");
+}
+
+/// The failure of an earlier attempt can be reported after the job has been closed: it does not bring it back
+#[test]
+fn a_late_failure_does_not_bring_back_a_closed_job() {
+    let table = closures_of_a_new_node();
+    let down = create_node("127.0.0.1", 9743);
+    let job = Job { closure: "closed-job".into(), node: down.clone(), error: Some("late".into()), scoped: false };
+    table.write_job(job.clone());
+    table.remove_job("closed-job");
+    table.update_job(job);
+    assert!(table.jobs_for(&down).is_empty());
+}

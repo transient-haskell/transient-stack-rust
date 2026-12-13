@@ -85,6 +85,26 @@ pub fn msend(conn: &Connection, body: &str) {
     }
 }
 
+/// Sends a message of the program (`msend`). If the write fails (the other end is gone), the connection is opened again
+/// and the message is sent once more. Only if that fails too it is a `ConnectionError`: `job` takes the first one as the
+/// failure of the node and waits for its `Ping`, so it is not thrown before trying to recover.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn msend_reconnecting(ctx: &mut Ctx, conn: &Connection, body: &str) {
+    let kind = conn.kind.lock().unwrap().clone();
+    let Some(ConnKind::Net(s)) = kind else { return msend(conn, body) };
+    if s.lock().unwrap().write_all(format!("{}{}", body.len(), body).as_bytes()).is_ok() {
+        return;
+    }
+    *conn.kind.lock().unwrap() = None;
+    reconnect_if_closed(ctx, conn);
+    msend(conn, body)
+}
+
+#[cfg(target_arch = "wasm32")]
+pub(crate) fn msend_reconnecting(_: &mut Ctx, conn: &Connection, body: &str) {
+    msend(conn, body)
+}
+
 /// A send on a connection that is broken is a `ConnectionError`, which the program handles with `on_exception`
 fn broken(conn: &Connection, e: std::io::Error) -> ! {
     let node = conn.remote_node.lock().unwrap().clone().unwrap_or(Node { host: String::new(), port: 0 });
@@ -279,12 +299,38 @@ fn process_frame(sd: StreamData<String>) -> Trans<()> {
     })
 }
 
+/// Number of times that a connection is tried before giving up
+#[cfg(not(target_arch = "wasm32"))]
+const CONNECT_ATTEMPTS: u32 = 3;
+
+/// A few attempts, with a pause, and then the error: not for ever
+#[cfg(not(target_arch = "wasm32"))]
+fn connect_tcp(node: &Node) -> std::io::Result<TcpStream> {
+    let mut attempt = 1;
+    loop {
+        match TcpStream::connect((node.host.as_str(), node.port)) {
+            Err(_) if attempt < CONNECT_ATTEMPTS => {
+                attempt += 1;
+                std::thread::sleep(std::time::Duration::from_millis(200));
+            }
+            result => return result,
+        }
+    }
+}
+
+/// Announces that a connection with `node` has been established, in either direction: the node is alive, and the jobs
+/// of this node waiting for it can run (`Ping`). It is a local mailbox write: no network traffic.
+fn node_connected(node: Node) {
+    // aside: the readers of a mailbox go on in the thread that writes it, and the jobs must not run inside the send that
+    // opened the connection
+    crate::sched::spawn_after(std::time::Duration::ZERO, Box::new(move || put_mailbox(Ping(node))));
+}
+
 /// Opens a TCP connection to `node` and does the handshake
 #[cfg(not(target_arch = "wasm32"))]
 fn open_socket(my: &Node, node: &Node) -> Stream {
     crate::sched::blocking(|| {
-    let tcp = TcpStream::connect((node.host.as_str(), node.port))
-        .unwrap_or_else(|e| throw(ConnectionError { msg: format!("no connection: {e}"), node: node.clone() }));
+    let tcp = connect_tcp(node).unwrap_or_else(|e| throw(ConnectionError { msg: format!("no connection: {e}"), node: node.clone() }));
     let mut stream = Stream::connect(tcp, &node.host)
         .unwrap_or_else(|e| throw(ConnectionError { msg: format!("no secure connection: {e}"), node: node.clone() }));
     let refused = |msg: String| -> ! { throw(ConnectionError { msg, node: node.clone() }) };
@@ -333,6 +379,7 @@ pub fn mconnect(node: Node) -> Trans<Connection> {
         pool.0.lock().unwrap().insert(node.clone(), conn.clone());
         // the responses arrive through the same connection: a thread reads them
         watch_connection(ctx, &conn, stream, pool);
+        node_connected(node.clone());
         Some(conn)
     })
 }
@@ -349,8 +396,9 @@ pub(crate) fn reconnect_if_closed(ctx: &mut Ctx, conn: &Connection) {
     let my = ctx.get::<MyNode>().expect("reconnect: use init_node").0.clone();
     let stream = open_socket(&my, &node);
     *conn.kind.lock().unwrap() = Some(ConnKind::Net(Arc::new(Mutex::new(stream.try_clone().unwrap()))));
-    pool.0.lock().unwrap().insert(node, conn.clone());
+    pool.0.lock().unwrap().insert(node.clone(), conn.clone());
     watch_connection(ctx, conn, stream, pool);
+    node_connected(node);
 }
 
 /// Accepts connections from other nodes and reads their messages (`listen`). It never returns a result.
@@ -479,6 +527,10 @@ fn serve_connection(stream: Arc<Mutex<Option<TcpStream>>>) -> Trans<()> {
             synchronous: false,
         };
         ctx.set(conn.clone());
+        let caller = conn.remote_node.lock().unwrap().clone();
+        if let Some(caller) = caller {
+            node_connected(caller);
+        }
         read_messages(Arc::new(Mutex::new(reader)), conn, None).run(ctx)
     })
 }

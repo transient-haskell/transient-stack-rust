@@ -355,6 +355,17 @@ impl Closures {
         self.jobs.lock().unwrap().insert(job.closure.clone(), job);
     }
 
+    /// Writes a job only if it still exists. A job is removed when its send succeeds, and the failure of an earlier
+    /// attempt can be reported after it: writing it again would leave a pending job for a released closure
+    pub fn update_job(&self, job: Job) {
+        let mut jobs = self.jobs.lock().unwrap();
+        if let Some(current) = jobs.get_mut(&job.closure) {
+            let mut d = self.dirty.lock().unwrap();
+            d.jobs.insert(job.closure.clone());
+            *current = job;
+        }
+    }
+
     /// Removes a job (`delDBRef`)
     pub fn remove_job(&self, closure: &str) {
         let mut d = self.dirty.lock().unwrap();
@@ -369,6 +380,21 @@ impl Closures {
         let mut js: Vec<Job> = self.jobs.lock().unwrap().values().filter(|j| &j.node == node).cloned().collect();
         js.sort_by(|a, b| a.closure.cmp(&b.closure));
         js
+    }
+
+    /// The jobs that wait for `node`, to be launched now: in the same step they are marked as of `owner`, the node that
+    /// launches them. Several `Ping`s of a node can arrive at once (it connects, this node connects to it, it announces
+    /// itself) and each job has to be launched only once. A job whose send fails again waits for `node` again
+    pub fn claim_jobs(&self, node: &Node, owner: &Node) -> Vec<Job> {
+        let mut jobs = self.jobs.lock().unwrap();
+        let mut claimed: Vec<Job> = jobs.values_mut().filter(|j| &j.node == node).map(|j| {
+            j.node = owner.clone();
+            j.clone()
+        }).collect();
+        let mut d = self.dirty.lock().unwrap();
+        d.jobs.extend(claimed.iter().map(|j| j.closure.clone()));
+        claimed.sort_by(|a, b| a.closure.cmp(&b.closure));
+        claimed
     }
 
     /// Whether some closure of the session exists, in memory or on disk

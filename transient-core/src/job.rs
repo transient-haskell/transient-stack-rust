@@ -76,7 +76,7 @@ fn job_with(scoped: bool, name: Option<String>) -> Cloud<()> {
                     Some(c) => Job { node: c.node, error: Some(format!("{e}")), ..job.clone() },
                     None => Job { error: Some(format!("{e}")), ..job.clone() },
                 };
-                table.write_job(updated);
+                table.update_job(updated);
             })
         })
         .run(ctx)
@@ -177,7 +177,8 @@ fn launch_jobs_for_node(node: &Node) -> Trans<()> {
     let node = node.clone();
     Trans::new(move |ctx| {
         let table = closures(ctx);
-        let mut jobs = table.jobs_for(&node);
+        let owner = ctx.get::<MyNode>().expect("run_jobs: use init_node").0.clone();
+        let mut jobs = table.claim_jobs(&node, &owner);
         jobs.reverse();
         for job in jobs {
             ctx.set(job.clone());

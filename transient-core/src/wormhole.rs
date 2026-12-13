@@ -242,7 +242,7 @@ fn send_and_leave(ctx: &mut Ctx, conn: &Connection, log: &Log) -> Option<()> {
     tosend.push(Fragment::text("e/"));
     let (sess_remote, clos_remote) = get_sess_closure(&remote_clos);
     let (id_session, clos) = get_sess_closure(&prev);
-    msend(conn, &encode(&Wire { last: false, clos_to: clos_remote, sess_to: sess_remote, clos_from: clos, sess_from: id_session, logs: tosend }));
+    msend_reconnecting(ctx, conn, &encode(&Wire { last: false, clos_to: clos_remote, sess_to: sess_remote, clos_from: clos, sess_from: id_session, logs: tosend }));
     // the rest of the computation goes on in the other node, with its own jobs: the job of this one is finished
     finish_job(ctx);
     // the computation goes on in the other node, with its own thread: this one ends. In the called side nothing else is
