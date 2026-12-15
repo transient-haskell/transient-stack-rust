@@ -273,10 +273,12 @@ Be honest about this. It builds more trust than any sales pitch.
   crash.
 - Your team refuses to use `tdo!` / `cdo!` macros and insists on the
   explicit verbosity of `Future`s.
-- You need delivery guarantees across untrusted nodes. Delivery is exactly
-  once between the nodes of a cluster (a `job` resends when the node it
-  waits for recovers), but the cluster trusts every node that holds the
-  cookie.
+- You need delivery guarantees across untrusted nodes. Delivery is at
+  least once between the nodes of a cluster (a `job` stays until the called
+  node answers, and is launched again if the link fails or the node
+  restarts; `idempotent()` before the `job` makes the called node drop the
+  repetition if it has a job), but the cluster trusts every node that holds
+  the cookie.
 - You need automatic service discovery, NAT traversal, or consensus. Those
   are written **on top** of Transient, not inside it.
 
