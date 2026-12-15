@@ -85,13 +85,46 @@ fn call_node<A: Send + 'static>(node: Node, comp: Trans<A>) -> Trans<A> {
 /// program, so a node that calls from the session 0 starts the session `host:port~0`: otherwise its closures would be the
 /// same than the ones that it creates when it serves a call of other node at the same point of the program. The called
 /// node adopts the session when the request arrives (`callerSession`).
-fn caller_session(ctx: &mut Ctx, my: &Node) {
+pub(crate) fn caller_session(ctx: &mut Ctx, my: &Node) {
     let prev = ctx.get::<PrevClos>().expect("wormhole: no execution state");
     let session = prev.new_session.clone().unwrap_or_else(|| get_sess_closure(&prev.prev).0);
     if session == "0" && !is_browser_instance() {
         // `-` separates the parts of the key of a closure and of a jump between sessions
         let own = format!("{}:{}~{session}", my.host.replace('-', "_"), my.port);
         ctx.set(PrevClos { new_session: Some(own), ..(*prev).clone() });
+    }
+}
+
+/// Makes the calls that follow idempotent: a call that is sent again (because its caller was restarted, see `job`) is not
+/// executed again in the called node if it already has it.
+///
+/// ```ignore
+/// idempotent();
+/// job();
+/// let r = run_at(node1, task);
+/// ```
+///
+/// It goes before the `job`: what follows a job is executed again from the job when it is launched, and it would make a new
+/// session. Before it, the session is part of what the job stores, and the call is sent again with the same one. The
+/// session is a new one made of the current one and a random suffix (it is logged). The call carries the closure of origin,
+/// whose name has the session, so it is different for each call even if the data are the same. The called node drops a call
+/// of such a session whose closure of origin it already has alive, or under a job (`Closures::is_repeated_call`); if it
+/// did not store anything, the call is executed again.
+///
+/// Without it the session is the same in all the calls and repeated calls are not distinguished: it is what is wanted when
+/// only the last data matters (a temperature every minute).
+pub fn idempotent() -> Cloud<()> {
+    cdo! {
+        let suffix = local(lift(gen_session_id));
+        on_all(Trans::new(move |ctx| {
+            let my = ctx.get::<MyNode>().expect("idempotent: use init_node").0.clone();
+            caller_session(ctx, &my);
+            let prev = ctx.get::<PrevClos>().expect("idempotent: no execution state");
+            let session = prev.new_session.clone().unwrap_or_else(|| get_sess_closure(&prev.prev).0);
+            let base = session.split(IDEMPOTENT_MARK).next().unwrap_or_default();
+            ctx.set(PrevClos { new_session: Some(format!("{base}{IDEMPOTENT_MARK}{suffix}")), ..(*prev).clone() });
+            Some(())
+        }))
     }
 }
 
@@ -242,9 +275,15 @@ fn send_and_leave(ctx: &mut Ctx, conn: &Connection, log: &Log) -> Option<()> {
     tosend.push(Fragment::text("e/"));
     let (sess_remote, clos_remote) = get_sess_closure(&remote_clos);
     let (id_session, clos) = get_sess_closure(&prev);
+    let awaited = await_answer(ctx, conn, &prev);
     msend_reconnecting(ctx, conn, &encode(&Wire { last: false, clos_to: clos_remote, sess_to: sess_remote, clos_from: clos, sess_from: id_session, logs: tosend }));
-    // the rest of the computation goes on in the other node, with its own jobs: the job of this one is finished
-    finish_job(ctx);
+    // the rest of the computation goes on in the other node, with its own jobs: the job of this one is finished when that
+    // node answers; with a connection that is not between nodes, there is no answer to wait for
+    if awaited {
+        release_sent_job(ctx)
+    } else {
+        finish_job(ctx)
+    }
     // the computation goes on in the other node, with its own thread: this one ends. In the called side nothing else is
     // left to run here: the alternatives (e.g. the second term of an applicative) belong to the caller
     let (recover, calling) = (log.recover, conn.calling);

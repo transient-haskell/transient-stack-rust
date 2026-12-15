@@ -69,7 +69,7 @@ fn closures_of_a_new_node() -> Arc<Closures> {
 fn a_job_is_claimed_only_once() {
     let table = closures_of_a_new_node();
     let (owner, down) = (node(), create_node("127.0.0.1", 9742));
-    table.write_job(Job { closure: "claimed-once".into(), node: down.clone(), error: None, scoped: false });
+    table.write_job(Job { closure: "claimed-once".into(), node: down.clone(), error: None, scoped: false, sent: None });
     assert_eq!(table.claim_jobs(&down, &owner).len(), 1);
     assert_eq!(table.claim_jobs(&down, &owner).len(), 0);
     table.remove_job("claimed-once");
@@ -80,9 +80,43 @@ fn a_job_is_claimed_only_once() {
 fn a_late_failure_does_not_bring_back_a_closed_job() {
     let table = closures_of_a_new_node();
     let down = create_node("127.0.0.1", 9743);
-    let job = Job { closure: "closed-job".into(), node: down.clone(), error: Some("late".into()), scoped: false };
+    let job = Job { closure: "closed-job".into(), node: down.clone(), error: Some("late".into()), scoped: false, sent: None };
     table.write_job(job.clone());
     table.remove_job("closed-job");
     table.update_job(job);
     assert!(table.jobs_for(&down).is_empty());
+}
+
+fn job_for(closure: &str, node: &Node) -> Job {
+    Job { closure: closure.into(), node: node.clone(), error: None, scoped: false, sent: None }
+}
+
+/// A job whose call has been sent waits for the answer: it is not launched, and the answer closes it
+#[test]
+fn a_job_with_its_call_sent_is_closed_by_the_answer() {
+    let (node, other) = (create_node("127.0.0.1", 9751), create_node("127.0.0.1", 9752));
+    let table = closures_of_a_new_node();
+    table.write_job(job_for("sent-job", &node));
+    table.mark_sent("sent-job", &other, "7-s");
+    assert!(table.claim_jobs(&other, &node).is_empty(), "a sent job waits for the answer");
+    table.confirm_job("8-s");
+    assert_eq!(table.jobs_for(&other).len(), 1, "the answer of another closure does not close it");
+    table.confirm_job("7-s");
+    assert!(table.jobs_for(&other).is_empty());
+}
+
+/// If the link with the node ends before the answer, the job is launched again; also when this node was stopped
+#[test]
+fn a_job_whose_answer_is_lost_is_launched_again() {
+    let (node, other) = (create_node("127.0.0.1", 9753), create_node("127.0.0.1", 9754));
+    let table = closures_of_a_new_node();
+    table.write_job(job_for("lost-job", &node));
+    table.mark_sent("lost-job", &other, "9-s");
+    assert!(!table.lost_jobs(&node), "the jobs sent to another node are not affected");
+    assert!(table.lost_jobs(&other));
+    assert_eq!(table.claim_jobs(&other, &node).len(), 1);
+    table.mark_sent("lost-job", &other, "9-s");
+    table.recover_sent_jobs(&node);
+    assert_eq!(table.claim_jobs(&node, &node).len(), 1, "a restarted node launches what it had sent");
+    table.remove_job("lost-job");
 }

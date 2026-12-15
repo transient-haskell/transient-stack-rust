@@ -227,6 +227,13 @@ pub(crate) fn process_message(ctx: &mut Ctx, w: Wire) {
         }
         return;
     }
+    // a call of an idempotent session (`idempotent`) that starts here: if it has already arrived, it is being executed or it
+    // will be resumed, and the repetition is dropped
+    if w.clos_to == get_sess_closure(CLOS0).1 && is_idempotent(&w.sess_from) && table.is_repeated_call(&k_local_clos(&w.sess_from, &w.clos_from)) {
+        return;
+    }
+    // the other node answers: the job that sent its call from this closure is done
+    table.confirm_job(&key);
     // a message for a closure that does not exist (it was consumed, or the name is invented) is dropped: no computation
     // serves the request, so its response ends here
     let Some(lc) = table.read(&key) else { return not_found(&conn, &key) };
@@ -271,22 +278,31 @@ fn end_unserved(conn: &Connection) {
 /// Reads the messages of a connection; each one goes on in its own thread (`parallelReadHandler`). When the other
 /// end closes it, the connection is marked closed and leaves the pool: the next send opens a new one.
 fn read_messages(reader: Reader, conn: Connection, pool: Option<Arc<Pool>>) -> Trans<()> {
-    let watched = reader.lock().unwrap().get_ref().try_clone().unwrap();
-    let pending = reader.clone();
-    let frames = parallel_socket(watched, move || !pending.lock().unwrap().buffer().is_empty(), move || match read_frame(&reader) {
-        Some(m) => StreamData::More(m),
-        None => {
-            *conn.kind.lock().unwrap() = None;
-            if let (Some(pool), Some(node)) = (&pool, conn.remote_node.lock().unwrap().clone()) {
-                pool.0.lock().unwrap().remove(&node);
+    Trans::new(move |ctx| {
+        let (reader, conn, pool, table, state) = (reader.clone(), conn.clone(), pool.clone(), closures(ctx), ctx.clone());
+        let watched = reader.lock().unwrap().get_ref().try_clone().unwrap();
+        let pending = reader.clone();
+        let frames = parallel_socket(watched, move || !pending.lock().unwrap().buffer().is_empty(), move || match read_frame(&reader) {
+            Some(m) => StreamData::More(m),
+            None => {
+                *conn.kind.lock().unwrap() = None;
+                let node = conn.remote_node.lock().unwrap().clone();
+                if let (Some(pool), Some(node)) = (&pool, &node) {
+                    pool.0.lock().unwrap().remove(node);
+                }
+                // the calls sent to that node that were not answered may be lost
+                if let Some(node) = &node {
+                    connection_lost(&table, node, state.clone());
+                }
+                StreamData::Done
             }
-            StreamData::Done
+        });
+        tdo! {
+            let sd = frames;
+            process_frame(sd)
         }
-    });
-    tdo! {
-        let sd = frames;
-        process_frame(sd)
-    }
+        .run(ctx)
+    })
 }
 
 /// Decodes a message and hands it to the continuation point it addresses

@@ -135,3 +135,36 @@ fn a_node_that_comes_up_pings_the_caller_which_launches_the_job_that_waited_for_
     assert_eq!(work.len(), 1, "{work:?}");
     let _ = std::fs::remove_dir_all(tmp);
 }
+
+/// AppJob.hs `both`: the caller has a job and the called node has a job in its body; both die while the called node works,
+/// and are restarted with `jobs exec`. With `idempotent` the caller sends its call again and the called node, which resumes
+/// its own job, drops it: the body runs once in the restarted node (its resume) and the result arrives once.
+#[test]
+fn an_idempotent_call_that_is_sent_again_by_a_restarted_caller_is_not_executed_twice() {
+    let tmp = std::env::temp_dir().join(format!("transient-both-{}", std::process::id()));
+    let (dir_a, dir_b) = (tmp.join("a"), tmp.join("b"));
+    let (pa, pb) = (9771, 9772);
+
+    let (mut b1, rx_b1) = spawn(&dir_b, "both", &path(pb, &add(pa)));
+    wait_line(&rx_b1, "READY");
+    let (mut a1, rx_a1) = spawn(&dir_a, "both", &path(pa, &format!("{}/go", add(pb))));
+    wait_line(&rx_b1, "N1 WORKING");
+
+    // both die while the called node works
+    a1.0.kill().unwrap();
+    b1.0.kill().unwrap();
+    a1.0.wait().unwrap();
+    b1.0.wait().unwrap();
+
+    // the called node comes first, then the caller
+    let (_b2, rx_b2) = spawn(&dir_b, "both", &path(pb, &format!("{}/jobs/exec", add(pa))));
+    let (_a2, rx_a2) = spawn(&dir_a, "both", &path(pa, &format!("{}/jobs/exec", add(pb))));
+
+    assert_eq!(wait_line(&rx_a2, "RESULT"), "RESULT before after");
+    std::thread::sleep(Duration::from_secs(8));
+    let results: Vec<String> = rx_a2.try_iter().filter(|l| l.starts_with("RESULT")).collect();
+    assert!(results.is_empty(), "the result arrived twice: {results:?}");
+    let work: Vec<String> = rx_b2.try_iter().filter(|l| l == "N1 WORKING").collect();
+    assert_eq!(work.len(), 1, "the body ran twice in the restarted node: {work:?}");
+    let _ = std::fs::remove_dir_all(tmp);
+}

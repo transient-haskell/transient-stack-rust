@@ -59,6 +59,15 @@ pub fn k_local_clos(session: &str, clos: &str) -> String {
     format!("{clos}-{session}")
 }
 
+/// Separates a session from the random suffix that `idempotent` adds to it. It is not used in the keys of closures (`-`),
+/// in the messages nor in the names of hosts
+pub const IDEMPOTENT_MARK: char = '^';
+
+/// A session made by `idempotent`: the calls sent from it are not executed twice in the called node
+pub fn is_idempotent(session: &str) -> bool {
+    session.contains(IDEMPOTENT_MARK)
+}
+
 /// The session and the closure of a key (`getSessClosure`)
 pub fn get_sess_closure(key: &str) -> (String, String) {
     let (c, s) = key.split_once('-').unwrap();
@@ -144,6 +153,11 @@ pub struct Job {
     pub error: Option<String>,
     /// created by `job_task`: it is not closed by the sending of a call
     pub scoped: bool,
+    /// A call has been sent to `node` from this closure and its answer is awaited (`jobSent`): the job is closed when
+    /// the answer arrives (`confirm_job`). It is not a closure that descends from `closure`: what follows a `job` hangs
+    /// from the closure that was before it
+    #[serde(default)]
+    pub sent: Option<String>,
 }
 
 /// What is waiting to be written to disk: closures and jobs to write, jobs to delete
@@ -387,7 +401,8 @@ impl Closures {
     /// itself) and each job has to be launched only once. A job whose send fails again waits for `node` again
     pub fn claim_jobs(&self, node: &Node, owner: &Node) -> Vec<Job> {
         let mut jobs = self.jobs.lock().unwrap();
-        let mut claimed: Vec<Job> = jobs.values_mut().filter(|j| &j.node == node).map(|j| {
+        // the ones with a call sent wait for its answer, they are not launched (see `lost_jobs`)
+        let mut claimed: Vec<Job> = jobs.values_mut().filter(|j| &j.node == node && j.sent.is_none()).map(|j| {
             j.node = owner.clone();
             j.clone()
         }).collect();
@@ -395,6 +410,73 @@ impl Closures {
         d.jobs.extend(claimed.iter().map(|j| j.closure.clone()));
         claimed.sort_by(|a, b| a.closure.cmp(&b.closure));
         claimed
+    }
+
+    /// The job has sent its call to `node` from the closure `from`: it waits for the answer (`awaitAnswer`)
+    pub fn mark_sent(&self, closure: &str, node: &Node, from: &str) {
+        if let Some(j) = self.jobs.lock().unwrap().get_mut(closure) {
+            j.node = node.clone();
+            j.sent = Some(from.to_string());
+            self.dirty.lock().unwrap().jobs.insert(closure.to_string());
+        }
+    }
+
+    /// The other node answers to the closure `from`: the job that sent its call from there is done (`confirmJob`)
+    pub fn confirm_job(&self, from: &str) {
+        let done: Vec<String> = self.jobs.lock().unwrap().values().filter(|j| j.sent.as_deref() == Some(from)).map(|j| j.closure.clone()).collect();
+        for closure in done {
+            self.remove_job(&closure);
+        }
+    }
+
+    /// The link with `node` has ended: the calls sent to it that have not been answered may be lost, so their jobs are left
+    /// to be launched again. True if there is some (`connectionLost`)
+    pub fn lost_jobs(&self, node: &Node) -> bool {
+        let mut jobs = self.jobs.lock().unwrap();
+        let mut d = self.dirty.lock().unwrap();
+        let mut any = false;
+        for j in jobs.values_mut().filter(|j| &j.node == node && j.sent.is_some()) {
+            j.sent = None;
+            d.jobs.insert(j.closure.clone());
+            any = true;
+        }
+        any
+    }
+
+    /// On startup: the calls that this node had sent when it stopped may have been lost, their jobs are launched again
+    /// (`recoverSentJobs`)
+    pub fn recover_sent_jobs(&self, owner: &Node) {
+        let mut jobs = self.jobs.lock().unwrap();
+        let mut d = self.dirty.lock().unwrap();
+        for j in jobs.values_mut().filter(|j| j.sent.is_some()) {
+            j.node = owner.clone();
+            j.sent = None;
+            d.jobs.insert(j.closure.clone());
+        }
+    }
+
+    /// Whether a call of an idempotent session (`idempotent`) that arrives with this closure of origin has already
+    /// arrived: it is being executed here (the closure is alive), or a job of this node hangs from it and will resume it
+    /// from the disk. A closure that is only stored does not mean it: the node could have stopped before the call had a job.
+    pub fn is_repeated_call(&self, origin: &str) -> bool {
+        if self.peek(origin).is_some_and(|c| c.live) {
+            return true;
+        }
+        let closures: Vec<String> = self.jobs.lock().unwrap().values().map(|j| j.closure.clone()).collect();
+        closures.into_iter().any(|job| {
+            let mut key = job;
+            // the path up from the job; the root closure has the key `0-0`
+            while let Some(c) = self.read(&key) {
+                if key == origin {
+                    return true;
+                }
+                if c.prev == key {
+                    return false;
+                }
+                key = c.prev;
+            }
+            false
+        })
     }
 
     /// Whether some closure of the session exists, in memory or on disk

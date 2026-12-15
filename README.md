@@ -330,7 +330,7 @@ The node serves the page and nothing more: it does not list the `minput`s by its
 - You need the absolute maximum throughput on a stateless HTTP proxy or a pure I/O fan-out. Use Tokio / hyper directly.
 - Your system is 100% stateless and has no need for resumption after a crash.
 - Your team refuses to use `tdo!` / `cdo!` macros and insists on the explicit verbosity of `Future`s.
-- You need delivery guarantees across untrusted nodes. Delivery is exactly once between the nodes of a cluster (see *Delivery*), but the cluster trusts every node that holds the cookie.
+- You need delivery guarantees across untrusted nodes. Delivery is at least once between the nodes of a cluster, and `idempotent` avoids the repetition where the called node has a job (see *Delivery*), but the cluster trusts every node that holds the cookie.
 
 Skeptical? See [Objections and Answers](OBJECTIONS.md).
 
@@ -409,7 +409,9 @@ let peer = local(get_peer());   // the host that the certificate of the caller p
 if peer == "admin.example.com" { shutdown() } else { cempty() }
 ```
 
-**Delivery.** A `job` records in its own record any exception raised after it. If it is a `ConnectionError`, the record also holds the node that it waits for: when that node recovers and says hello (`Ping`), the job is launched again and the call is sent. So a failed connection does not lose the message, and delivery between nodes is exactly once. What is left is recovery after a crash, which the checkpoints cover. A `job_task` that was interrupted is executed again from its start (at least once), so what it does must tolerate it: make idempotent the effects that must not be repeated (a payment).
+**Delivery.** Writing a call in a socket is not delivering it, so a `job` that sends a call to another node is not closed until that node answers: it stays, marked as sent to it. If the link fails before the answer, or this node is stopped, the job is launched again when the connection is established again (`Ping`) or the node restarts. If the send itself fails, the record holds the node that it waits for (`ConnectionError`) and the job is launched when that node recovers. So a failed connection does not lose the message. Delivery between nodes is at least once: if what is lost is the answer, the call is executed again. What is left is recovery after a crash, which the checkpoints cover. A `job_task` that was interrupted is executed again from its start, so what it does must tolerate it: make idempotent the effects that must not be repeated (a payment).
+
+To avoid the repetition, `idempotent()` before the `job` gives each call its own session, the same one when the job sends it again, and a called node that already has the call (running, or under a job that will resume it) drops the repetition. The called node must have a job for that: without it, a call that it had not stored is executed again.
 
 **Changing the program.** A point where a node continues is named after its position in the program, so the names work as an implicit version of the interface between nodes (see [Changing the program](#changing-the-program-the-steps-are-the-contract)). If the steps change while there are computations in flight, a message for a point that no longer exists is not delivered, and the node that receives it prints `closure not found`. There is no migration of the computations in flight: let them end before updating, or keep the old program running until they end.
 

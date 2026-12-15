@@ -2,12 +2,16 @@
 //! restarted node (told `jobs exec` in the console; `init_node` has already set up the jobs) resumes it by replaying the log of the
 //! closures up to there.
 //!
-//! A job is closed (its record removed) by the next `job`, or when a call to another node is sent without error
-//! (`finish_job`, called by `teleport`): from then on the rest of the computation is in the other node, with its own
-//! jobs. A `job_task` protects a whole computation: it is closed only when the computation completes.
+//! A job is closed (its record removed) by the next `job`, or when a call to another node is answered: from then on the
+//! rest of the computation is in the other node, with its own jobs. Writing the call in the socket is not delivering it,
+//! so until the answer arrives the job stays, marked as sent to that node (`await_answer`); if the link fails before, or
+//! this node stops, the job is launched again (`connection_lost`, `recover_sent_jobs`). So the call is done "at least
+//! once": if what is lost is the answer, it is executed again. To avoid it, `idempotent`. With a connection that is not
+//! between nodes (a browser, HTTP) no answer is expected: the job is closed when the call has been sent without error
+//! (`finish_job`). A `job_task` protects a whole computation: it is closed only when the computation completes.
 //!
-//! A recovered node says hello to the others (`Ping`), and a node that gets it launches the jobs that were waiting
-//! for the sender: the ones whose call failed because that node was down.
+//! A `Ping` of a node says that it is alive, and launches the jobs that were waiting for it: the ones whose call failed
+//! because that node or the link with it was down.
 //!
 //! Not here yet: `config` and `clear`.
 
@@ -58,7 +62,7 @@ fn job_with(scoped: bool, name: Option<String>) -> Cloud<()> {
         or(endpoint(name.clone()), once(())).run(ctx)?;
         let this = ctx.get::<PrevClos>().expect("no job state").prev.clone();
         let node = ctx.get::<MyNode>().expect("job: use init_node").0.clone();
-        let job = Job { closure: this, node, error: None, scoped };
+        let job = Job { closure: this, node, error: None, scoped, sent: None };
         let table = closures(ctx);
         // a job asks for the state to be saved when the program ends (`writeIORef save True`)
         save_on_exit();
@@ -92,13 +96,55 @@ fn job_remove(ctx: &mut Ctx, job: &Job) {
     table.release(&job.closure);
 }
 
-/// A job is finished when a later job is executed. When the later job is in another node, the job is finished when the
-/// call to that node has been sent without error: if this node is restarted, the call is not repeated. The jobs of a
-/// `job_task` are not finished by a sending: they are finished when the task is completed.
+/// A job is finished when a later job is executed. When the later job is in another node, the job is finished when that
+/// node answers the call (`confirm_job`): writing it in the socket is not delivering it. Until then the job is marked as
+/// sent to that node (`await_answer`); if the link fails, it is launched again (`connection_lost`). If sending fails, the
+/// handler of `job` writes the job again, to be retried when the node recovers.
+///
+/// With a connection that is not between nodes (a browser, HTTP) no answer is expected: the job is finished when the call
+/// has been sent without error (`finish_job`).
+///
+/// The jobs of a `job_task` are not finished by a sending: they are finished when the task is completed.
 pub(crate) fn finish_job(ctx: &mut Ctx) {
     if let Some(j) = ctx.get::<Job>().filter(|j| !j.scoped) {
         job_remove(ctx, &j);
     }
+}
+
+/// Marks the job of this computation as sent to the node of the connection, from the closure `from`, before sending: the
+/// answer can arrive at any moment after. False if the job is not one that waits for an answer.
+pub(crate) fn await_answer(ctx: &mut Ctx, conn: &Connection, from: &str) -> bool {
+    let between_nodes = matches!(*conn.kind.lock().unwrap(), None | Some(ConnKind::Net(_)));
+    let node = conn.remote_node.lock().unwrap().clone();
+    match (ctx.get::<Job>().filter(|j| !j.scoped), node) {
+        (Some(j), Some(node)) if between_nodes => {
+            closures(ctx).mark_sent(&j.closure, &node, from);
+            true
+        }
+        _ => false,
+    }
+}
+
+/// The call of a job has been sent: its endpoint is released, but the job stays until the answer arrives
+pub(crate) fn release_sent_job(ctx: &mut Ctx) {
+    if let Some(j) = ctx.get::<Job>() {
+        closures(ctx).release(&j.closure);
+        ctx.del::<Job>();
+    }
+}
+
+/// The reader of a connection has ended. The calls sent to that node that have not been answered may be lost: their jobs
+/// are left to be launched again. Nothing else may be writing to that node, so the connection is tried here: when it is
+/// established, the `Ping` launches them. If it is not, they wait for the `Ping` of that node.
+pub(crate) fn connection_lost(table: &Arc<Closures>, node: &Node, mut ctx: Ctx) {
+    if !table.lost_jobs(node) {
+        return;
+    }
+    let node = node.clone();
+    crate::sched::spawn_after(std::time::Duration::ZERO, Box::new(move || {
+        let reconnect = catcht(tdo! { let _c = mconnect(node.clone()); once(()) }, |_: ConnectionError| once(()));
+        reconnect.run(&mut ctx);
+    }));
 }
 
 /// Resumes the pending jobs of this node on startup, when the console gets `jobs exec` (`runJobs`): each job replays
@@ -135,7 +181,13 @@ fn start_replay(key: String) -> Trans<()> {
     })
 }
 
-/// The announcement that a node is up: the jobs that were waiting for it can run (`Ping`)
+/// A node is alive: the jobs that wait for it can be launched. It is a mailbox message, emitted in these cases:
+///
+/// * a node that starts with its jobs greets the nodes that it knows. This is the only one that goes through the network;
+/// * a connection from a node is accepted, or a connection to a node is established. It is local, and it covers a link
+///   that recovers with both nodes alive.
+///
+/// So several of them can arrive for the same recovery: each job is claimed only once (`claim_jobs`).
 #[derive(Clone, Debug)]
 pub struct Ping(pub Node);
 
@@ -168,6 +220,8 @@ fn ping_one(mynode: Node, node: Node) -> Cloud<()> {
 fn start_jobs() -> Trans<()> {
     Trans::new(|ctx| {
         let node = ctx.get::<MyNode>().expect("run_jobs: use init_node").0.clone();
+        // the calls that this node had sent when it stopped may have been lost
+        closures(ctx).recover_sent_jobs(&node);
         launch_jobs_for_node(&node).run(ctx)
     })
 }

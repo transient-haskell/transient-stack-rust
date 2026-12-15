@@ -87,6 +87,32 @@ fn job_program() -> Cloud<()> {
     }
 }
 
+/// The caller has a job and calls a node whose body has a job too; both can fall together. With `idempotent`, the called
+/// node does not execute the call that its restarted caller sends again (the jobs of both resume on their own).
+fn both_program(idempotent_call: bool) -> Cloud<()> {
+    let body = cdo! {
+        let x = local(lift(|| "before".to_string()));
+        job();
+        let _wait = local(lift(|| {
+            println!("N1 WORKING");
+            std::thread::sleep(Duration::from_millis(std::env::var("RR_DELAY").ok().and_then(|d| d.parse().ok()).unwrap_or(6000)));
+            0i64
+        }));
+        conce(format!("{x} after"))
+    };
+    let mark = if idempotent_call { idempotent() } else { conce(()) };
+    cdo! {
+        [body, mark]
+        local(option("go", "run the test"));
+        let nodes = local(get_nodes());
+        mark;
+        job();
+        local(lift(|| println!("CALLER AFTER JOB")));
+        let r = run_at(peer(&nodes), body);
+        on_all(lift({ let r = r.clone(); move || println!("RESULT {r}") }))
+    }
+}
+
 /// A call to a node that takes `d` ms to give its number `i`
 fn term(node: Node, d: u64, i: i64) -> Cloud<i64> {
     run_at(node, local(lift(move || {
@@ -179,6 +205,8 @@ fn main() {
         "endpoint" => keep_args(rest, init_node(with_nodes(endpoint_program()))),
         "job" => keep_args(rest, init_node(with_nodes(job_program()))),
         "ping" => keep_args(rest, init_node(ping_program())),
+        "both" => keep_args(rest, init_node(with_nodes(both_program(true)))),
+        "both-plain" => keep_args(rest, init_node(with_nodes(both_program(false)))),
         p if p.starts_with("app:") => {
             let mut spec: Vec<&str> = p[4..].split(':').collect();
             let with_job = spec.last() == Some(&"job");
