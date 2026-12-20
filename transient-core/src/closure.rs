@@ -236,6 +236,9 @@ pub struct Closures {
     dirty: Mutex<Dirty>,
     /// held by a visit of an endpoint until its closure has a reader (see `endpoint`)
     subscribing: Mutex<()>,
+    /// held during a whole `flush` (`saving` of TCache): two flushes at once could write an old value over a newer one, or
+    /// write again a job that the other has just removed
+    flushing: Mutex<()>,
     last_sync: Mutex<Instant>,
     /// how many closures have been serialised and written (to measure the policy)
     serialised: std::sync::atomic::AtomicUsize,
@@ -249,7 +252,7 @@ impl Default for Closures {
             map: Mutex::default(),
             jobs: Mutex::default(),
             dirty: Mutex::default(),
-            subscribing: Mutex::default(),
+            subscribing: Mutex::default(), flushing: Mutex::default(),
             last_sync: Mutex::new(Instant::now()),
             serialised: Default::default(),
             dir: None,
@@ -276,7 +279,7 @@ impl Closures {
             .filter_map(|text| serde_json::from_str::<Job>(&text).ok())
             .map(|j| (j.closure.clone(), j))
             .collect();
-        Closures { map: Mutex::default(), jobs: Mutex::new(jobs), dirty: Mutex::default(), subscribing: Mutex::default(), last_sync: Mutex::new(Instant::now()), serialised: Default::default(), dir: Some(dir.to_path_buf()), policy: Mutex::new(policy) }
+        Closures { map: Mutex::default(), jobs: Mutex::new(jobs), dirty: Mutex::default(), subscribing: Mutex::default(), flushing: Mutex::default(), last_sync: Mutex::new(Instant::now()), serialised: Default::default(), dir: Some(dir.to_path_buf()), policy: Mutex::new(policy) }
     }
 
     /// Starts the thread that writes the dirty entries at the period of the policy; it ends when the table is dropped.
@@ -322,6 +325,7 @@ impl Closures {
     /// (`syncCache`, `clearSyncCache`)
     pub fn flush(&self) {
         let Some(dir) = &self.dir else { return };
+        let _only_one = self.flushing.lock().unwrap();
         let (closures, jobs, removed) = {
             let mut d = self.dirty.lock().unwrap();
             (std::mem::take(&mut d.closures), std::mem::take(&mut d.jobs), std::mem::take(&mut d.removed_jobs))
@@ -983,5 +987,27 @@ mod tests {
         assert_eq!(super::escape_file_name("0-localhost:8000"), "0-localhost%3A8000");
         assert_eq!(super::escape_file_name("a%3A"), "a%253A");
         assert_eq!(super::escape_file_name("x570626443-k3Qz_9a~"), "x570626443-k3Qz_9a~");
+    }
+
+    /// Two threads that write and remove the same job and flush at once: when they are done, the disk has to say what the
+    /// table says (without the lock of `flush` a job removed by one is written again by the other)
+    #[test]
+    fn concurrent_flushes_leave_the_disk_as_the_table() {
+        use super::{Closures, Job};
+        let dir = std::env::temp_dir().join(format!("tr-flush-{}", crate::gen_new_id()));
+        let table = std::sync::Arc::new(Closures::open(&dir));
+        let node = crate::node::create_node("localhost", 1);
+        let job = |closure: &str| Job { closure: closure.to_string(), node: node.clone(), error: None, scoped: false, sent: None };
+        // one thread only writes the job and flushes, the other only removes it and flushes
+        let writer = { let (table, job) = (table.clone(), job("0-0")); std::thread::spawn(move || for _ in 0..300 { table.write_job(job.clone()); table.flush(); }) };
+        let remover = { let table = table.clone(); std::thread::spawn(move || for _ in 0..300 { table.remove_job("0-0"); table.flush(); }) };
+        let threads = vec![writer, remover];
+        for t in threads {
+            t.join().unwrap();
+        }
+        table.flush();
+        let on_disk = |t: &Closures| t.jobs_for(&node).into_iter().map(|j| j.closure).collect::<Vec<_>>();
+        assert_eq!(on_disk(&Closures::open(&dir)), on_disk(&table));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
