@@ -974,3 +974,57 @@ fn port_of_the_node_single() -> Cloud<i64> {
     cdo! { let m = on_all(get_my_node()); local(lift(move || m.port as i64)) }
 }
 
+fn copy_dir(from: &std::path::Path, to: &std::path::Path) {
+    std::fs::create_dir_all(to).unwrap();
+    for f in std::fs::read_dir(from).unwrap().flatten() {
+        let target = to.join(f.file_name());
+        if f.path().is_dir() { copy_dir(&f.path(), &target) } else { std::fs::copy(f.path(), target).unwrap(); }
+    }
+}
+
+/// A `job` stores the closure of the job and all its predecessors, before the program goes on: the disk is copied right after the job
+/// (nothing else writes: the policy is manual), and every closure file has its previous closure in the copy, up to the root
+#[test]
+fn a_job_stores_the_whole_path_of_closures_that_leads_to_it() {
+    let base = std::env::temp_dir().join(format!("job-chain-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&base);
+    let (dir0, dir1, snap) = (base.join("n0"), base.join("n1"), base.join("snapshot"));
+    let (n0, n1) = (create_node("127.0.0.1", 11141), create_node("127.0.0.1", 11142));
+    let done: Arc<std::sync::Mutex<Vec<i64>>> = Arc::default();
+    let program = {
+        let (n1, snap, dir1, done) = (n1.clone(), snap.clone(), dir1.clone(), done.clone());
+        cdo! {
+            [n1, snap, dir1, done]
+            let me = on_all(get_my_node());
+            let _start = local(get_mailbox_key::<String, String>(format!("start-{}", me.port)));
+            let r = run_at(n1.clone(), cdo! {
+                [n1, snap, dir1]
+                let a = run_at(n1.clone(), local(lift(|| 1i64)));
+                let b = run_at(n1.clone(), local(lift(|| 2i64)));
+                let _j = job();
+                let _s = on_all(lift({ let (snap, dir1) = (snap.clone(), dir1.clone()); move || copy_dir(&dir1, &snap) }));
+                conce(a + b)
+            });
+            push(&done, r)
+        }
+    };
+    let manual = SyncPolicy { frequency: None, ..SyncPolicy::default() };
+    assert!(manual.flush_on_job);
+    init_web_app_in_with(&dir1, manual.clone(), n1.clone(), program.clone()).run(&mut Ctx::new());
+    init_web_app_in_with(&dir0, manual, n0.clone(), program).run(&mut Ctx::new());
+    std::thread::sleep(Duration::from_millis(300));
+    put_mailbox_key("start-11141".to_string(), "go".to_string());
+    assert_eq!(wait_for(&done, 1), vec![3]);
+
+    let files: Vec<_> = std::fs::read_dir(&snap).unwrap().flatten().filter(|f| f.path().is_file()).map(|f| f.file_name().to_string_lossy().to_string()).collect();
+    assert!(files.len() >= 3, "closures on disk when the job went on: {files:?}");
+    for f in &files {
+        let text = std::fs::read_to_string(snap.join(f)).unwrap();
+        let prev = serde_json::from_str::<serde_json::Value>(&text).unwrap()["prev"].as_str().unwrap().to_string();
+        assert!(prev == "0-0" || files.contains(&prev), "{f} has its previous closure {prev} missing: {files:?}");
+    }
+    let jobs: Vec<_> = std::fs::read_dir(snap.join("jobs")).unwrap().flatten().map(|f| f.file_name().to_string_lossy().to_string()).collect();
+    assert_eq!(jobs.len(), 1, "{jobs:?}");
+    assert!(files.contains(&jobs[0]), "the closure of the job is stored: {jobs:?} {files:?}");
+    let _ = std::fs::remove_dir_all(&base);
+}
