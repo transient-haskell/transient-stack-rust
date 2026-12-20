@@ -215,7 +215,7 @@ impl<A: Default + Serialize + serde::de::DeserializeOwned + 'static> ToHttpReq f
 
 /// The cookies to send to the client with the next message (`Cookies`)
 #[derive(Clone, Default)]
-struct Cookies(Vec<(String, String)>);
+pub(crate) struct Cookies(pub(crate) Vec<(String, String)>);
 
 /// Sets a cookie in the client. The value can have the options: `"value; Path=/; HttpOnly"` (`setCookie`)
 pub fn set_cookie(name: &str, value_and_params: &str) -> Trans<()> {
@@ -496,6 +496,11 @@ pub fn moutput<A: Serialize>(x: &A) -> Cloud<()> {
 fn send_fragment(tosend: String) -> Trans<()> {
     Trans::new(move |ctx| {
         let conn = (*ctx.get::<Connection>()?).clone();
+        // the cookies that are still pending go in the headers of this response, if they are open
+        let open = matches!(&*conn.kind.lock().unwrap(), Some(ConnKind::Http(s)) if s.headers_open(conn.id));
+        if open {
+            send_cookies(ctx, &conn);
+        }
         msend(&conn, &chunk(&tosend));
         Some(())
     })

@@ -7,7 +7,9 @@ edition = "2021"
 default = ["tokio-sched"]
 tokio-sched = ["dep:tokio", "dep:libc"]
 # encrypted connections between nodes, and https / wss for the browsers (`Transient.TLS` of the Haskell version)
-tls = ["dep:rustls", "dep:rustls-pki-types"]
+tls = ["dep:rustls", "dep:rustls-pki-types", "dep:ring", "dep:blake2"]
+# sends the mails of `Auth` (codes to sign up and to recover the password) through an SMTP server
+smtp = ["tls", "dep:lettre"]
 
 [dependencies]
 transient-loggable = { path = "../transient-loggable" }
@@ -29,6 +31,11 @@ libc = { version = "0.2", optional = true }
 tokio = { version = "1", features = ["rt-multi-thread", "time", "net"], optional = true }
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"], optional = true }
 rustls-pki-types = { version = "1", features = ["std"], optional = true }
+# the hash and the constant-time comparison of the API keys and sessions (`auth.rs`); it is the one that rustls uses
+ring = { version = "0.17", optional = true }
+# the hash of the keys of Cardano (Blake2b-224), to tie a wallet key to its address (`cip30.rs`)
+blake2 = { version = "0.10", optional = true }
+lettre = { version = "0.11", default-features = false, features = ["smtp-transport", "builder", "rustls-tls", "ring", "hostname"], optional = true }
 
 # the bridge with the event loop of the browser
 [target.'cfg(target_arch = "wasm32")'.dependencies]

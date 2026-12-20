@@ -260,6 +260,11 @@ impl HttpSock {
         let _ = self.stream.lock().unwrap().shutdown(std::net::Shutdown::Both);
     }
 
+    /// The headers of the response of that request are still open, so that a `Set-Cookie` can go in them
+    pub(crate) fn headers_open(&self, request: usize) -> bool {
+        self.response.lock().unwrap().as_ref().is_some_and(|r| r.request == request && r.head_open)
+    }
+
     /// Ends the headers of the response of that request (the blank line) if they are open
     pub(crate) fn close_headers(&self, request: usize) {
         let mut response = self.response.lock().unwrap();

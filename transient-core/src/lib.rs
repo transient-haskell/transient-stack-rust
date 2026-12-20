@@ -29,6 +29,10 @@ mod net;
 mod node;
 mod stream;
 #[cfg(all(feature = "tls", not(target_arch = "wasm32")))]
+mod auth;
+#[cfg(all(feature = "tls", not(target_arch = "wasm32")))]
+mod cip30;
+#[cfg(all(feature = "tls", not(target_arch = "wasm32")))]
 mod tls;
 mod utils;
 mod web;
@@ -59,6 +63,12 @@ pub use closure::*;
 pub use net::*;
 pub use node::*;
 pub use stream::Stream;
+#[cfg(all(feature = "smtp", not(target_arch = "wasm32")))]
+pub use auth::{smtp_mailer, smtp_mailer_plain};
+#[cfg(all(feature = "tls", not(target_arch = "wasm32")))]
+pub use auth::{Registration, auth_start, help, help_auth, AuditEvent, SecondFactor, console_mailer, sendmail_mailer, totp_code, Mailer, ResetRequest, RoleDef, auth_management, authenticate, login, login_password, logout, require_scope, Auth, Credentials, KeyInfo, NewKey, NewUser, PasswordChange, Principal, SessionInfo, MIN_PASSWORD_LENGTH, SESSION_TTL};
+#[cfg(all(feature = "tls", not(target_arch = "wasm32")))]
+pub use cip30::{wallet_login, Challenges};
 #[cfg(all(feature = "tls", not(target_arch = "wasm32")))]
 pub use tls::{init_tls, init_tls_default, init_tls_mutual, init_tls_verified, tls_enabled, tls_mutual_enabled};
 pub use utils::*;
