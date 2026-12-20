@@ -48,3 +48,8 @@ web-sys = { version = "0.3", features = ["WebSocket", "MessageEvent", "CloseEven
 [[example]]
 name = "wasm_smoke"
 crate-type = ["cdylib"]
+
+# `Auth` only exists with the `tls` feature
+[[example]]
+name = "auth_demo"
+required-features = ["tls"]
