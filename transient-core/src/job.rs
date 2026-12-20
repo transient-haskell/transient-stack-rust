@@ -13,7 +13,8 @@
 //! A `Ping` of a node says that it is alive, and launches the jobs that were waiting for it: the ones whose call failed
 //! because that node or the link with it was down.
 //!
-//! Not here yet: `config` and `clear`.
+//! `config` asks the user to confirm a value that is then part of the journal; the console command `jobs clear` removes the
+//! jobs that wait for the known nodes (`clear_jobs`).
 
 use super::*;
 use node::{MyNode, Node};
@@ -154,11 +155,55 @@ pub(crate) fn connection_lost(table: &Arc<Closures>, node: &Node, mut ctx: Ctx) 
 pub(crate) fn run_jobs() -> Cloud<()> {
     let jobs = cdo! {
         let _jobs = local(option("jobs", "manage jobs"));
-        let _exec = local(option1("exec", "execute jobs for this node"));
-        local(start_jobs()) | local(comm_jobs()) | ping_nodes()
+        local(clear_jobs_option()) | exec_jobs()
     };
     // `replay` hangs from the same fork: it does not add a step to the program
     fork_cloud(jobs | run_replay())
+}
+
+fn exec_jobs() -> Cloud<()> {
+    cdo! {
+        let _exec = local(option1("exec", "execute jobs for this node"));
+        local(start_jobs()) | local(comm_jobs()) | ping_nodes()
+    }
+}
+
+/// The console command `jobs clear`
+fn clear_jobs_option() -> Trans<()> {
+    tdo! {
+        let _clear = option1("clear", "remove jobs in this node");
+        clear_jobs()
+    }
+}
+
+/// Removes the jobs that wait for the nodes that this node knows (`clearJobs`)
+pub fn clear_jobs() -> Trans<()> {
+    Trans::new(|ctx| {
+        let table = closures(ctx);
+        let nodes = get_nodes().run(ctx)?;
+        for node in nodes {
+            for job in table.jobs_for(&node) {
+                table.remove_job(&job.closure);
+            }
+        }
+        println!("jobs removed");
+        Some(())
+    })
+}
+
+/// Asks the user to confirm a value that the program needs (`config`): `mx` is executed, its result is stored as a job named
+/// `name` (the question is not asked again after a restart) and, if the answer is not yes, `mx` is executed again.
+/// Like a command line option, the configuration is part of the program: it is recovered from the journal when it restarts.
+pub fn config<A: Loggable + Clone + Send + Sync + 'static>(name: &str, mx: Cloud<A>) -> Cloud<A> {
+    let name = name.to_string();
+    cdo! {
+        [name, mx]
+        let _c = local(lift({ let name = name.clone(); move || println!("Configuring: {name}") }));
+        let r = mx.clone();
+        let _j = job_named(&name);
+        let ok = local(input_default('Y', |c: &char| "YyNn".contains(*c), "ok with this configuration? (Y/n) "));
+        if ok == 'Y' || ok == 'y' { conce(r) } else { config(&name, mx.clone()) }
+    }
 }
 
 /// Runs again the path of an exception that nobody caught, when the console gets `replay <closure>`: the message that `keep`

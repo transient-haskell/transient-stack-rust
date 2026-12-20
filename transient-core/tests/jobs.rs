@@ -120,3 +120,32 @@ fn a_job_whose_answer_is_lost_is_launched_again() {
     assert_eq!(table.claim_jobs(&node, &node).len(), 1, "a restarted node launches what it had sent");
     table.remove_job("lost-job");
 }
+
+#[test]
+fn clear_removes_the_jobs_that_wait_for_the_known_nodes() {
+    let mut ctx = Ctx::new();
+    init_node_at(node()).run(&mut ctx);
+    let table = get_closures().run(&mut ctx).unwrap();
+    let prog = cdo! { job(); on_all(lift(|| ())) };
+    prog.run(&mut ctx);
+    assert_eq!(table.jobs_for(&node()).len(), 1);
+    clear_jobs().run(&mut ctx);
+    assert_eq!(table.jobs_for(&node()).len(), 0);
+}
+
+/// `config`: the value is asked again until the answer is yes, and it is the last one that goes on
+#[test]
+fn config_repeats_the_step_until_the_answer_is_yes() {
+    let prog = cdo! {
+        let v = config("limit", {
+            let runs = Arc::new(Mutex::new(0i64));
+            local(lift(move || { let mut r = runs.lock().unwrap(); *r += 1; *r }))
+        });
+        on_all(exit(v))
+    };
+    let result: Result<i64, String> = keep_with(|| std::io::Cursor::new("n
+n
+y
+"), init_web_app(node(), prog));
+    assert_eq!(result, Ok(3));
+}
