@@ -113,6 +113,10 @@ pub struct LocalClosure {
     /// the thread node where the endpoint was created: what hangs from it is the computation that the endpoint started, and
     /// it is what the kill order of the caller stops (`localCont`). It is not persisted
     pub cont: Option<Arc<TNode>>,
+    /// how many jobs need this closure stored: the jobs created in it, the endpoints pinned in it, and one for each child
+    /// closure that is itself needed (see `add_job_ref`). It is persisted. A closure with count 0 is not written (its file
+    /// is removed): only the path from a job to the root is stored (`localJobs`)
+    pub jobs: usize,
 }
 
 /// What of a closure is stored on disk (the TCache file of Haskell): the continuation, the event variable and
@@ -128,6 +132,13 @@ struct Stored {
     #[serde(default)]
     source: Option<String>,
     caller: Option<Node>,
+    /// a file from before the counts has no count: the closure is kept
+    #[serde(default = "keep_stored")]
+    jobs: usize,
+}
+
+fn keep_stored() -> usize {
+    1
 }
 
 impl LocalClosure {
@@ -239,6 +250,8 @@ pub struct Closures {
     /// held during a whole `flush` (`saving` of TCache): two flushes at once could write an old value over a newer one, or
     /// write again a job that the other has just removed
     flushing: Mutex<()>,
+    /// held during a whole `add_job_ref`: the walk up the chain must not mix with another one
+    counting: Mutex<()>,
     last_sync: Mutex<Instant>,
     /// how many closures have been serialised and written (to measure the policy)
     serialised: std::sync::atomic::AtomicUsize,
@@ -252,7 +265,7 @@ impl Default for Closures {
             map: Mutex::default(),
             jobs: Mutex::default(),
             dirty: Mutex::default(),
-            subscribing: Mutex::default(), flushing: Mutex::default(),
+            subscribing: Mutex::default(), flushing: Mutex::default(), counting: Mutex::default(),
             last_sync: Mutex::new(Instant::now()),
             serialised: Default::default(),
             dir: None,
@@ -279,7 +292,7 @@ impl Closures {
             .filter_map(|text| serde_json::from_str::<Job>(&text).ok())
             .map(|j| (j.closure.clone(), j))
             .collect();
-        Closures { map: Mutex::default(), jobs: Mutex::new(jobs), dirty: Mutex::default(), subscribing: Mutex::default(), flushing: Mutex::default(), last_sync: Mutex::new(Instant::now()), serialised: Default::default(), dir: Some(dir.to_path_buf()), policy: Mutex::new(policy) }
+        Closures { map: Mutex::default(), jobs: Mutex::new(jobs), dirty: Mutex::default(), subscribing: Mutex::default(), flushing: Mutex::default(), counting: Mutex::default(), last_sync: Mutex::new(Instant::now()), serialised: Default::default(), dir: Some(dir.to_path_buf()), policy: Mutex::new(policy) }
     }
 
     /// Starts the thread that writes the dirty entries at the period of the policy; it ends when the table is dropped.
@@ -330,13 +343,19 @@ impl Closures {
             let mut d = self.dirty.lock().unwrap();
             (std::mem::take(&mut d.closures), std::mem::take(&mut d.jobs), std::mem::take(&mut d.removed_jobs))
         };
-        for key in closures {
+        // the previous closure first: a crash leaves the chain of every stored closure complete
+        for key in self.previous_first(closures) {
             let Some(lc) = self.peek(&key) else { continue };
             // a hole of the log that waits for a term: the file is written later, with its value
             if !lc.is_resolved() {
                 self.dirty.lock().unwrap().closures.insert(key.clone());
             }
-            let stored = Stored { session: lc.session, clos: lc.clos, prev: lc.prev, log: lc.local_log.render(), collected: lc.collected.as_ref().map(|c| c.iter().map(LogB::render).collect()), source: lc.source, caller: lc.caller };
+            // no job needs it: it is not stored, and its file, from the time when it was needed, is removed
+            if lc.jobs == 0 {
+                let _ = std::fs::remove_file(dir.join(fs_key(&key)));
+                continue;
+            }
+            let stored = Stored { session: lc.session, clos: lc.clos, prev: lc.prev, log: lc.local_log.render(), collected: lc.collected.as_ref().map(|c| c.iter().map(LogB::render).collect()), source: lc.source, caller: lc.caller, jobs: lc.jobs };
             write_atomically(&dir.join(fs_key(&key)), &serde_json::to_string(&stored).unwrap());
             self.serialised.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         }
@@ -352,8 +371,59 @@ impl Closures {
         self.clear_cold(now, last);
     }
 
+    /// The keys ordered so that each closure comes after its previous one, when the previous one is also in the set
+    fn previous_first(&self, keys: std::collections::HashSet<String>) -> Vec<String> {
+        fn go(table: &Closures, key: &str, keys: &std::collections::HashSet<String>, done: &mut std::collections::HashSet<String>, out: &mut Vec<String>) {
+            if !keys.contains(key) || !done.insert(key.to_string()) {
+                return;
+            }
+            if let Some(lc) = table.peek(key) {
+                go(table, &lc.prev, keys, done, out);
+            }
+            out.push(key.to_string());
+        }
+        let (mut done, mut out) = (Default::default(), Vec::new());
+        for key in &keys {
+            go(self, key, &keys, &mut done, &mut out);
+        }
+        out
+    }
+
+    /// Adds `d` (+1 or -1) to the job count of a closure. When the count changes between 0 and non zero, the previous
+    /// closure is counted too, so that the path from a job to the root is stored while the job exists, and only that path
+    /// (`addJobRef`). The invariant: a closure with count > 0 has all its previous closures with count > 0.
+    pub fn add_job_ref(&self, key: &str, d: isize) {
+        let _one = self.counting.lock().unwrap();
+        let mut key = key.to_string();
+        while key != CLOS0 {
+            self.read(&key); // loaded from its file if it is not in memory
+            let step = self.map.lock().unwrap().get_mut(&key).map(|e| {
+                let n = e.lc.jobs;
+                e.lc.jobs = n.saturating_add_signed(d);
+                (n, e.lc.jobs, e.lc.prev.clone())
+            });
+            let Some((n, n2, prev)) = step else { return };
+            if self.dir.is_some() {
+                self.dirty.lock().unwrap().closures.insert(key);
+            }
+            // the walk stops at the first closure whose count does not change between zero and non zero
+            if (n == 0) == (n2 == 0) {
+                return;
+            }
+            key = prev;
+        }
+    }
+
+    /// An endpoint that was pinned is not needed any more after a restart, unless a job needs it
+    pub fn unpin(&self, key: &str) {
+        if self.peek(key).is_some_and(|c| c.jobs > 0) {
+            self.add_job_ref(key, -1);
+        }
+    }
+
     /// Drops from memory the cold closures, if there are more than `cache_size`. Only the ones that are written and not
-    /// alive: a live closure is the way to its continuation.
+    /// alive: a live closure is the way to its continuation. The ones that
+    /// are not stored (no job needs them) have no file to be read again, so they stay.
     fn clear_cold(&self, now: Instant, last_sync: Instant) {
         let mut map = self.map.lock().unwrap();
         let policy = self.policy.lock().unwrap().clone();
@@ -361,7 +431,7 @@ impl Closures {
             return;
         }
         let dirty = self.dirty.lock().unwrap();
-        map.retain(|key, e| e.lc.live || dirty.closures.contains(key) || !(policy.check)(now, e.last_access, last_sync));
+        map.retain(|key, e| e.lc.live || e.lc.jobs == 0 || dirty.closures.contains(key) || !(policy.check)(now, e.last_access, last_sync));
     }
 
     /// Stores a job (`newDBRef`, `writeDBRef`)
@@ -370,7 +440,12 @@ impl Closures {
         d.removed_jobs.remove(&job.closure);
         d.jobs.insert(job.closure.clone());
         drop(d);
-        self.jobs.lock().unwrap().insert(job.closure.clone(), job);
+        let closure = job.closure.clone();
+        // a replay after a restart executes the job again: it is already counted
+        let new = self.jobs.lock().unwrap().insert(closure.clone(), job).is_none();
+        if new {
+            self.add_job_ref(&closure, 1);
+        }
     }
 
     /// Writes a job only if it still exists. A job is removed when its send succeeds, and the failure of an earlier
@@ -390,7 +465,9 @@ impl Closures {
         d.jobs.remove(closure);
         d.removed_jobs.insert(closure.to_string());
         drop(d);
-        self.jobs.lock().unwrap().remove(closure);
+        if self.jobs.lock().unwrap().remove(closure).is_some() {
+            self.add_job_ref(closure, -1);
+        }
     }
 
     /// The jobs that wait for `node` to be up, the oldest first (`jobNode .==. node`)
@@ -506,7 +583,7 @@ impl Closures {
         }
         let text = std::fs::read_to_string(self.dir.as_ref()?.join(fs_key(key))).ok()?;
         let s: Stored = serde_json::from_str(&text).ok()?;
-        let lc = LocalClosure { session: s.session, clos: s.clos, prev: s.prev, local_log: LogB::from(s.log), collected: s.collected.map(|c| c.into_iter().map(LogB::from).collect()), source: s.source, evar: None, live: false, caller: s.caller, visits: 1, cont: None };
+        let lc = LocalClosure { session: s.session, clos: s.clos, prev: s.prev, local_log: LogB::from(s.log), collected: s.collected.map(|c| c.into_iter().map(LogB::from).collect()), source: s.source, evar: None, live: false, caller: s.caller, visits: 1, cont: None, jobs: s.jobs };
         // someone may have written it while the file was read: that one is newer than the file
         let mut map = self.map.lock().unwrap();
         let e = map.entry(key.to_string()).or_insert(Entry { lc, last_access: Instant::now() });
@@ -514,7 +591,11 @@ impl Closures {
         Some(e.lc.clone())
     }
 
-    pub fn write(&self, key: String, lc: LocalClosure) {
+    pub fn write(&self, key: String, mut lc: LocalClosure) {
+        // the count is of the table, not of the closure that is written: jobs may have counted it since it was read
+        if let Some(current) = self.read(&key) {
+            lc.jobs = current.jobs;
+        }
         if self.dir.is_some() {
             self.dirty.lock().unwrap().closures.insert(key.clone());
         }
@@ -744,12 +825,18 @@ fn take_message(adopt_session: bool, ev: EVar<Message>, key: String, m: Message)
 /// computation ends here (`empty`); in a replay it injects the next fragment of the log. To go on in normal
 /// execution, use `endpoint_here`.
 pub fn endpoint(name: Option<String>) -> Trans<()> {
-    endpoint_with(name, once(()))
+    endpoint_with(name, once(()), false)
+}
+
+/// `endpoint` that counts as a job that never ends, so that its closure and the path to it are stored: the one of a request,
+/// that can arrive after a restart (`endpointPinned`)
+pub fn endpoint_pinned(name: Option<String>) -> Trans<()> {
+    endpoint_with(name, once(()), true)
 }
 
 /// `endpoint`, running `on_subscribe` if this visit is the one that subscribes to the point: of the concurrent visits of
 /// the same point only one does
-pub(crate) fn endpoint_with(name: Option<String>, on_subscribe: Trans<()>) -> Trans<()> {
+pub(crate) fn endpoint_with(name: Option<String>, on_subscribe: Trans<()>, pin: bool) -> Trans<()> {
     Trans::new(move |ctx| {
         let log = ctx.log.clone();
         let clos_name = name.clone().unwrap_or_else(|| log.hash.to_string());
@@ -770,7 +857,7 @@ pub(crate) fn endpoint_with(name: Option<String>, on_subscribe: Trans<()>) -> Tr
         let subscribing = table.subscribing.lock().unwrap_or_else(|e| e.into_inner());
         // an active endpoint that a run (not a replay) visits again keeps its single subscription: another one would run
         // its continuation twice for each message. The visits are counted in `visits`
-        let (closure, reused, subscribes) = table.visit(&key, |existing| {
+        let (closure, reused, subscribes, is_new) = table.visit(&key, |existing| {
             let Some(lc) = existing else {
                 let closure = LocalClosure {
                     session: session.clone(),
@@ -784,8 +871,9 @@ pub(crate) fn endpoint_with(name: Option<String>, on_subscribe: Trans<()>) -> Tr
                     caller,
                     visits: 1,
                     cont: Some(node.clone()),
+                    jobs: 0,
                 };
-                return (closure.clone(), (closure, false, true));
+                return (closure.clone(), (closure, false, true, true));
             };
             let subscribe = |lc: LocalClosure| LocalClosure { evar: Some(EVar::new()), live: true, visits: 1, cont: Some(node.clone()), ..lc };
             let (mut reused, mut subscribes) = (false, false);
@@ -817,8 +905,12 @@ pub(crate) fn endpoint_with(name: Option<String>, on_subscribe: Trans<()>) -> Tr
             // for the point must reach the continuation of the execution that created it, and the order to kill what hangs
             // from it, which can arrive after other calls to the same point, must not reach them
             let stored = if log.recover && lc.live { LocalClosure { evar: lc.evar.clone(), live: lc.live, cont: lc.cont.clone(), ..closure.clone() } } else { closure.clone() };
-            (stored, (closure, reused, subscribes))
+            (stored, (closure, reused, subscribes, false))
         });
+        // a pinned endpoint that subscribes is needed (not in a replay, where the count is the one that was stored)
+        if pin && (is_new || (subscribes && !log.recover && !log.part_log.is_null())) {
+            table.add_job_ref(&key, 1);
+        }
         if subscribes {
             on_subscribe.run(ctx);
         }
@@ -843,9 +935,18 @@ pub(crate) fn endpoint_with(name: Option<String>, on_subscribe: Trans<()>) -> Tr
 /// `endpoint` followed by "go on only in normal execution": in a replay the computation stops here, because it
 /// goes on through the message that it injects
 pub fn endpoint_here() -> Trans<()> {
-    Trans::new(|ctx| {
+    here_after(endpoint(None))
+}
+
+/// `endpoint_here` for an endpoint that can be reached after a restart (see `endpoint_pinned`)
+pub fn endpoint_pinned_here() -> Trans<()> {
+    here_after(endpoint_pinned(None))
+}
+
+fn here_after(endpoint: Trans<()>) -> Trans<()> {
+    Trans::new(move |ctx| {
         let recover = ctx.log.recover;
-        or(endpoint(None), Trans::new(move |_| (!recover).then_some(()))).run(ctx)
+        or(endpoint.clone(), Trans::new(move |_| (!recover).then_some(()))).run(ctx)
     })
 }
 
@@ -914,6 +1015,8 @@ pub fn first_cont() -> Trans<()> {
                 caller: None,
                 visits: 1,
                 cont: Some(ctx.node.clone()),
+                // the root is not counted by `add_job_ref`: it is always stored
+                jobs: 1,
             },
         );
         receive1(false, ev, CLOS0.into()).run(ctx)

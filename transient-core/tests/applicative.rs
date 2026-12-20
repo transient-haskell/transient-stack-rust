@@ -122,14 +122,15 @@ fn a_job_after_an_applicative_survives_a_restart_when_the_first_term_finishes_la
 fn the_closure_files_hold_the_values_of_the_terms_that_finished_last() {
     let dir = tmp("files");
     let base = 9880;
-    let mode = "app:500,100";
+    // with a job: the closures that no job needs are not stored, and what is checked here are the files
+    let mode = "app:500,100:job";
     let nodes = format!("{}{}", add(base + 1), add(base + 2));
     let peers = [spawn(&dir.join("n1"), mode, &path(base + 1, "")), spawn(&dir.join("n2"), mode, &path(base + 2, ""))];
     for (_, rx) in &peers {
         wait_line(rx, "READY");
     }
     let (_caller, rx) = spawn(&dir.join("n0"), mode, &path(base, &format!("{nodes}/go")));
-    wait_line(&rx, "TEST END");
+    wait_line(&rx, "AFTER JOB");
     std::thread::sleep(Duration::from_millis(300));
 
     let logs: Vec<(String, String)> = std::fs::read_dir(dir.join("n0").join(".tcachedata"))

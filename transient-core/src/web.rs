@@ -466,7 +466,7 @@ where
 /// one's (`endpointEtc`)
 fn endpoint_etc(ident: String) -> Trans<()> {
     tdo! {
-        endpoint(Some(ident));
+        endpoint_pinned(Some(ident));
         merge_stored_session()
     }
 }

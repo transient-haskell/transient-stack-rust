@@ -149,7 +149,7 @@ pub fn teleport() -> Cloud<()> {
             move |ctx| {
                 let (log, calling) = (log.clone(), conn.calling);
                 let kill_order = if calling && !log.recover { notify_called_node(conn.clone()) } else { once(()) };
-                or(endpoint_with(None, kill_order), Trans::new(move |ctx| {
+                or(endpoint_with(None, kill_order, calling && !log.recover), Trans::new(move |ctx| {
                     let applicative = ctx.is_applicative;
                     let skipped = matches!(log.rest_log.first(), Some(Fragment::Text(s)) if s.starts_with("w/"));
                     if log.recover && !calling && !applicative && !skipped {
@@ -207,10 +207,13 @@ fn notify_called_node(conn: Connection) -> Trans<()> {
         let prev = ctx.get::<PrevClos>().expect("teleport");
         let sess = prev.new_session.clone().unwrap_or_else(|| get_sess_closure(&prev.prev).0);
         let clos = ctx.log.hash.to_string();
+        let key = k_local_clos(&sess, &clos);
         let (conn, wire) = (conn.clone(), Wire { last: true, clos_to: clos, sess_to: sess, clos_from: KILL_CLOSURE.into(), sess_from: get_sess_closure(CLOS0).0, logs: vec![] });
         on_finish_with(false, move |_| {
-            let (conn, wire) = (conn.clone(), wire.clone());
-            Trans::new(move |_| {
+            let (conn, wire, key) = (conn.clone(), wire.clone(), key.clone());
+            Trans::new(move |ctx| {
+                // the endpoint that waited for the responses is not needed any more after a restart, unless a job needs it
+                closures(ctx).unpin(&key);
                 msend(&conn, &encode(&wire));
                 Some(())
             })

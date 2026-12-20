@@ -58,7 +58,7 @@ fn endpoint_program() -> Cloud<()> {
             println!("STEP A");
             1i64
         }));
-        on_all(endpoint_here());
+        on_all(endpoint_pinned_here());
         let b = local(lift(|| {
             println!("STEP B");
             2i64

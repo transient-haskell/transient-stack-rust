@@ -18,6 +18,7 @@ fn closure(i: usize, live: bool) -> LocalClosure {
         caller: None,
         visits: 1,
         cont: None,
+        jobs: 1,
     }
 }
 
@@ -98,4 +99,34 @@ fn the_default_check_keeps_what_was_used_recently() {
     let (last_sync, now) = (Instant::now(), Instant::now() + Duration::from_secs(10));
     assert!(!default_check(now, now - Duration::from_secs(1), last_sync), "used a second ago");
     assert!(default_check(now, last_sync + Duration::from_secs(1), last_sync), "not used since the first second");
+}
+
+/// Only the path from a job to the root is stored, and only while the job exists (`localJobs`)
+#[test]
+fn only_the_closures_on_the_path_of_a_job_are_stored() {
+    let d = dir("path");
+    let table = Closures::open_with(&d, policy(None));
+    let new = |i: usize, prev: &str| LocalClosure { prev: prev.into(), jobs: 0, ..closure(i, false) };
+    table.write("1-0".into(), new(1, "0-0"));
+    table.write("2-0".into(), new(2, "1-0"));
+    table.write("3-0".into(), new(3, "2-0"));
+    table.write("9-0".into(), new(9, "0-0"));
+    table.flush();
+    assert_eq!(files(&d), 0, "no job needs them");
+
+    table.add_job_ref("3-0", 1);
+    table.add_job_ref("2-0", 1);
+    table.flush();
+    let stored = || { let mut f: Vec<_> = std::fs::read_dir(&d).unwrap().map(|e| e.unwrap().file_name().into_string().unwrap()).filter(|n| n != "jobs").collect(); f.sort(); f };
+    assert_eq!(stored(), ["1-0", "2-0", "3-0"], "the path to the job, not the other branch");
+
+    table.add_job_ref("3-0", -1);
+    table.flush();
+    assert_eq!(stored(), ["1-0", "2-0"], "the other job still needs its path");
+    table.add_job_ref("2-0", -1);
+    table.flush();
+    assert!(stored().is_empty());
+    // what is not stored is still in memory: the live computation goes on through it
+    assert!(table.read("3-0").is_some());
+    let _ = std::fs::remove_dir_all(d);
 }

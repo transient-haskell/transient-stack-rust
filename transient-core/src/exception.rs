@@ -71,8 +71,14 @@ impl Repro {
             caller: None,
             visits: 1,
             cont: None,
+            jobs: 0,
         };
+        let new = table.read(&self.key()).is_none();
         table.write(self.key(), closure);
+        // it is stored with the path to it, to be replayed
+        if new {
+            table.add_job_ref(&self.key(), 1);
+        }
         table.flush();
     }
 }
