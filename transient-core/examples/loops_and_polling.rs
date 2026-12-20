@@ -9,7 +9,6 @@
 //! 3. A loop with state (retry with backoff until it works): a recursive function whose state is a parameter.
 //!
 //! Each case runs as an object (a thread with a loop) and as a component, and the program asserts both give the same items.
-//! See `book/OBJECTS-AND-COMPONENTS.md`.
 
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{mpsc, Arc};

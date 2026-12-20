@@ -6,7 +6,7 @@
 //!
 //! The component is a temperature monitor. It receives readings from a sensor (a callback API), receives commands from
 //! outside (`set threshold`), keeps a threshold that both of those use, has a background task that reports statistics,
-//! and produces a stream of alerts. See `book/OBJECTS-AND-COMPONENTS.md`.
+//! and produces a stream of alerts.
 
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{mpsc, Arc, Mutex};
