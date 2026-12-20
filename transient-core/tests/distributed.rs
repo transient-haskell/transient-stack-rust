@@ -715,11 +715,15 @@ fn fold_nodes_combines_the_results_of_all_the_nodes() {
 /// A chain of nodes: each one knows the next one, and the last one knows nobody. The crawl from the first one has to discover the
 /// rest through the nodes it knows
 fn chain_net(base: u16, count: u16, program: impl Fn(Vec<Node>, Arc<std::sync::Mutex<Vec<Vec<i64>>>>) -> Cloud<()>) -> Vec<Vec<i64>> {
+    net(base, count, |i, nodes| nodes.get(i + 1).cloned().into_iter().collect(), program)
+}
+
+/// `count` nodes, each one knowing the nodes that `knows` says. The program starts in the first one
+fn net(base: u16, count: u16, knows: impl Fn(usize, &[Node]) -> Vec<Node>, program: impl Fn(Vec<Node>, Arc<std::sync::Mutex<Vec<Vec<i64>>>>) -> Cloud<()>) -> Vec<Vec<i64>> {
     let nodes: Vec<Node> = (0..count).map(|i| create_node("127.0.0.1", base + i)).collect();
     let out: Arc<std::sync::Mutex<Vec<Vec<i64>>>> = Arc::default();
     for (i, n) in nodes.iter().enumerate().rev() {
-        let neighbours: Vec<Node> = nodes.get(i + 1).cloned().into_iter().collect();
-        let prog = program(neighbours, out.clone());
+        let prog = program(knows(i, &nodes), out.clone());
         let me = n.clone();
         init_web_app(me, prog).run(&mut Ctx::new());
     }
@@ -749,10 +753,8 @@ fn explore_net_discovers_the_nodes_it_does_not_know() {
     assert_eq!(got, vec![vec![10801, 10802]]);
 }
 
-/// A crawl through two hops (the first node knows the second one, which knows the third one). It does not work, in Rust nor in the
-/// Haskell original: an applicative whose term is a remote call that runs another applicative with a remote call (here, the
-/// `mappend` of each level of the crawl) gives no result. It is not specific to `explore_net`: `a <*> runAt n1 (b <*> runAt n2 c)`
-/// fails the same way, while a sequence instead of the inner applicative, or only one hop, work.
+/// A crawl through two hops (the first node knows the second one, which knows the third one): each level of the crawl is an
+/// applicative whose term is a remote call that runs another applicative with a remote call.
 #[test]
 fn explore_net_discovers_the_nodes_through_the_nodes() {
     let got = chain_net(10821, 3, move |neighbours, out| {
@@ -830,3 +832,145 @@ fn applicative_whose_first_term_is_a_remote_call_in_a_nested_applicative() {
     });
     assert_eq!(got, vec![vec![3 * base as i64 + 3]]);
 }
+
+/// The program of the tests of the crawl: the node adds the nodes that it knows, waits for the start and gives `crawl` to `push`
+fn crawl_program(neighbours: Vec<Node>, out: Arc<std::sync::Mutex<Vec<Vec<i64>>>>, crawl: impl Fn() -> Cloud<Vec<i64>> + Clone + Send + Sync + 'static) -> Cloud<()> {
+    cdo! {
+        [neighbours, out, crawl]
+        let _n = local(add_nodes(neighbours.clone()));
+        let me = on_all(get_my_node());
+        let _start = local(get_mailbox_key::<String, String>(format!("start-{}", me.port)));
+        let r = crawl();
+        push(&out, { let mut r = r.clone(); r.sort(); r })
+    }
+}
+
+/// A crawl through more than three nodes: a chain of six, each one knows the next one only
+#[test]
+fn explore_net_crosses_a_chain_of_six_nodes() {
+    let got = chain_net(11001, 6, |neighbours, out| crawl_program(neighbours, out, || explore_net(port_of_the_node())));
+    assert_eq!(got, vec![(11001..=11006).collect::<Vec<i64>>()]);
+}
+
+/// A ring: the last node knows the first one. A node is never visited twice, so every port comes out once
+#[test]
+fn explore_net_visits_each_node_of_a_ring_once() {
+    let got = net(11021, 4, |i, nodes| vec![nodes[(i + 1) % nodes.len()].clone()], |neighbours, out| crawl_program(neighbours, out, || explore_net(port_of_the_node())));
+    assert_eq!(got, vec![vec![11021, 11022, 11023, 11024]]);
+}
+
+/// `fold_net` with an operator of its own, not `mappend` nor `|`: the sum of the ports of a chain of four nodes
+#[test]
+fn fold_net_with_an_operator_of_its_own() {
+    let got = chain_net(11041, 4, |neighbours, out| {
+        crawl_program(neighbours, out, || {
+            let port = cdo! { let m = on_all(get_my_node()); local(lift(move || m.port as i64)) };
+            cdo! {
+                [port]
+                let total = fold_net(|a, b| clift2(|a: i64, b: i64| a + b, a, b), conce(0i64), port.clone());
+                conce(vec![total])
+            }
+        })
+    });
+    assert_eq!(got, vec![vec![11041 + 11042 + 11043 + 11044]]);
+}
+
+/// `clustered`: the result of every known node (this one included) arrives as the node produces it, one by one
+#[test]
+fn clustered_gives_one_result_per_node() {
+    let base = 11061u16;
+    let nodes: Vec<Node> = (0..3).map(|i| create_node("127.0.0.1", base + i)).collect();
+    let out: Arc<std::sync::Mutex<Vec<Vec<i64>>>> = Arc::default();
+    for n in nodes.iter().rev() {
+        let (others, out) = (nodes.clone(), out.clone());
+        let program = cdo! {
+            [others, out]
+            let me = on_all(get_my_node());
+            let _start = local(get_mailbox_key::<String, String>(format!("start-{}", me.port)));
+            let _n = local(add_nodes(others.clone()));
+            let r = clustered(port_of_the_node());
+            push(&out, r)
+        };
+        init_web_app(n.clone(), program).run(&mut Ctx::new());
+    }
+    std::thread::sleep(Duration::from_millis(300));
+    put_mailbox_key(format!("start-{}", base), "go".to_string());
+    let mut got = wait_for(&out, 3);
+    got.sort();
+    assert_eq!(got, vec![vec![11061], vec![11062], vec![11063]]);
+}
+
+/// `fold_nodes_at`: only the nodes of the list run the action, in whatever order the list has, and the leader is not in it
+#[test]
+fn fold_nodes_at_uses_only_the_nodes_of_the_list() {
+    let base = 11081u16;
+    let nodes: Vec<Node> = (0..3).map(|i| create_node("127.0.0.1", base + i)).collect();
+    let out: Arc<std::sync::Mutex<Vec<i64>>> = Arc::default();
+    for n in nodes.iter().rev() {
+        let (others, out) = (nodes.clone(), out.clone());
+        let program = cdo! {
+            [others, out]
+            let me = on_all(get_my_node());
+            let _start = local(get_mailbox_key::<String, String>(format!("start-{}", me.port)));
+            let _n = local(add_nodes(others.clone()));
+            let r = fold_nodes_at(vec![others[2].clone(), others[1].clone()], |a, b| clift2(|a: i64, b: i64| a + b, a, b), conce(0i64),
+                                  cdo! { let m = on_all(get_my_node()); local(lift(move || m.port as i64)) });
+            push(&out, r)
+        };
+        init_web_app(n.clone(), program).run(&mut Ctx::new());
+    }
+    std::thread::sleep(Duration::from_millis(300));
+    put_mailbox_key(format!("start-{}", base), "go".to_string());
+    assert_eq!(wait_for(&out, 1), vec![11082 + 11083]);
+}
+
+/// `sync_nodes` with no nodes: the program does not go on anywhere
+#[test]
+fn sync_nodes_with_no_nodes_does_not_go_on() {
+    let out: Arc<std::sync::Mutex<Vec<i64>>> = Arc::default();
+    let o = out.clone();
+    let program = cdo! {
+        [o]
+        let me = on_all(get_my_node());
+        let _start = local(get_mailbox_key::<String, String>(format!("start-{}", me.port)));
+        let _s = sync_nodes(vec![]);
+        push(&o, 1)
+    };
+    init_web_app(create_node("127.0.0.1", 11101), program).run(&mut Ctx::new());
+    std::thread::sleep(Duration::from_millis(300));
+    put_mailbox_key("start-11101".to_string(), "go".to_string());
+    std::thread::sleep(Duration::from_millis(700));
+    assert!(out.lock().unwrap().is_empty());
+}
+
+/// A call to a node that is down is a `ConnectionError`; the handler switches to another node (chapter 14 of the book). The first
+/// node is never started, the second one answers
+#[test]
+fn a_connection_error_switches_the_call_to_another_node() {
+    let (leader, down, alive) = (create_node("127.0.0.1", 11121), create_node("127.0.0.1", 11122), create_node("127.0.0.1", 11123));
+    let out: Arc<std::sync::Mutex<Vec<i64>>> = Arc::default();
+    let work = port_of_the_node_single();
+    let program = {
+        let (out, work, down, alive) = (out.clone(), work.clone(), down.clone(), alive.clone());
+        cdo! {
+            [out, work, down, alive]
+            let me = on_all(get_my_node());
+            let _start = local(get_mailbox_key::<String, String>(format!("start-{}", me.port)));
+            // the call to the node that is down gives None; then the same work goes to the other node
+            let first = lift_cloud(|t| catcht(t.map(Some), |_: ConnectionError| once(None)), run_at(down.clone(), work.clone()));
+            let r = if let Some(r) = first { conce(r) } else { run_at(alive.clone(), work.clone()) };
+            push(&out, r)
+        }
+    };
+    // every node runs the same program; only the leader gets the start signal
+    init_web_app(alive.clone(), program.clone()).run(&mut Ctx::new());
+    init_web_app(leader, program).run(&mut Ctx::new());
+    std::thread::sleep(Duration::from_millis(300));
+    put_mailbox_key("start-11121".to_string(), "go".to_string());
+    assert_eq!(wait_for(&out, 1), vec![11123]);
+}
+
+fn port_of_the_node_single() -> Cloud<i64> {
+    cdo! { let m = on_all(get_my_node()); local(lift(move || m.port as i64)) }
+}
+

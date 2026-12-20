@@ -14,7 +14,7 @@ pub fn clustered<A: Loggable + Clone + Send + Sync + 'static>(proc: Cloud<A>) ->
 }
 
 /// A variant of `clustered` that waits for the responses of all the nodes and joins them with `mappend` (`mclustered`, which is
-/// `foldNodes (<>) mempty`). Like in every applicative, nothing is produced until all the nodes have answered at least once.
+/// `foldNodes (<>) mempty`). Nothing is produced until all the nodes have answered at least once.
 pub fn mclustered<A: Monoid + Loggable + Clone + Send + Sync + 'static>(proc: Cloud<A>) -> Cloud<A> {
     loggedc(cdo! {
         [proc]
@@ -106,9 +106,9 @@ pub fn explore_net_until<A: Loggable + Clone + Send + Sync + 'static>(action: Cl
 /// `syncNodes nodes`: the rest of the program goes on in every node of the list, each one with the execution stack that led to this
 /// point. It is a `wormhole(node, teleport())` to each node, joined with `|`. What each node had at this point (for example
 /// the items of a stream of its own) is seen, in every node, as one more item of a stream. A teleport to the own node is
-/// transparent, so the list can include the local node.
+/// transparent, so the list can include the local node. With no nodes the program does not go on anywhere.
 pub fn sync_nodes(nodes: Vec<Node>) -> Cloud<()> {
-    nodes.into_iter().map(|n| wormhole(n, teleport())).reduce(|a, b| a | b).expect("sync_nodes: no nodes")
+    nodes.into_iter().rev().fold(cempty(), |rest, n| wormhole(n, teleport()) | rest)
 }
 
 /// A computation in two levels, peer to peer, with no single point of centralisation or of failure. Every peer runs this: it
