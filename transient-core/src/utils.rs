@@ -158,6 +158,9 @@ fn set_cookie_and_stop(cookie: String) -> Trans<Node> {
 /// closures are kept in `.tcachedata`, in the current directory, as TCache does; `TRANSIENT_SYNC_MS` sets the period of
 /// the writes (see `SyncPolicy::from_env`).
 ///
+/// The node serves the files of `./static` of the current directory (`/`, `/file/<name>`): the program has to be started from the
+/// directory that has it. The console reads the standard input: in the background, keep it open (`sleep 100000 | program`).
+///
 /// ```text
 /// program -p start/localhost/8000/saveonexit/add/localhost/8001/n/jobs/exec/go
 /// program --start localhost:8000

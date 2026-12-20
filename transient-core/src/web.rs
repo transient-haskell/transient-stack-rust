@@ -364,6 +364,9 @@ impl<A: ToHttpReq> Loggable for ByPath<A> {
 /// to call the endpoint. The value is read from the path of the request (`GET`) or from the body (`POST`, with
 /// `PostData`) (`minput`).
 ///
+/// With `A = ()` the endpoint answers with its `msg` and nothing else: an endpoint that has to return data takes a parameter
+/// (`/toc/all`), which is the type `A` of the value that the program goes on with.
+///
 /// ```text
 /// GET /ident/7                          ->   the program goes on with 7
 /// { "msg":..., "req":{"reqbody":null,"reqheaders":"","reqtype":"GET","requrl":"http://host:port/ident/$int"}}

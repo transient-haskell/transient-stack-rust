@@ -114,7 +114,6 @@ What each `local` step returns is remembered on disk. If the process dies, a res
 ```rust
 pub fn order() -> Cloud<()> {
     cdo! {
-        run_jobs();
         local(option("go", "place an order"));
         let charged = local(lift(|| {
             println!("1. card charged");
