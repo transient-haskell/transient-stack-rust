@@ -14,7 +14,14 @@ jobs:
       - name: Build
         run: cargo build --workspace --all-targets
       - name: Test
-        run: cargo test -p transient-core -p transient-loggable
+        # the failing tests are also published as annotations of the run, readable without opening the log
+        run: |
+          set -o pipefail
+          cargo test -p transient-core -p transient-loggable 2>&1 | tee test.log || {
+            grep -A4 -E "panicked|FAILED|^error|^failures:" test.log | head -40 |
+              awk '{printf "%s%%0A", $0} END {print ""}' | sed 's/^/::error title=Test failure::/'
+            exit 1
+          }
 
   image:
     needs: test
