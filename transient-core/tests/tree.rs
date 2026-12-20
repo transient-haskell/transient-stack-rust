@@ -108,3 +108,15 @@ fn free_threads_are_not_waited_for() {
     assert!(t0.elapsed() < ms(150));
     assert!(r.is_empty());
 }
+
+#[test]
+fn kill_branch_stops_a_sample_whose_value_does_not_change() {
+    let t = tdo! {
+        let h = thread_handle();
+        let v = both(sample(|| 1, ms(20)), tdo! { [h] abduce(); lift(|| sleep(ms(150))); { let h = h.clone(); lift(move || h.kill_branch()) }; stop() });
+        once(v)
+    };
+    let t0 = Instant::now();
+    assert_eq!(keep_all(t), [1]);
+    assert!(t0.elapsed() < ms(2000));
+}

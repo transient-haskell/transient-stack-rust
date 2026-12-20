@@ -186,14 +186,25 @@ where
         let first = action();
         let prev = Arc::new(Mutex::new(first.clone()));
         let action = action.clone();
-        let changes = wait_events(move || loop {
+        // The loop looks at the cancellation of its node on every turn: a thread cannot be killed from outside, so
+        // `kill_branch`, `kill_children` or the end of a `collect_for` stop it only if the loop asks (in Haskell
+        // `killThreads` interrupts the thread).
+        let node = ctx.node.clone();
+        let changes = parallel(move || loop {
+            if node.cancelled() {
+                return StreamData::Done;
+            }
             thread::sleep(interval);
             let v = action();
             let mut p = prev.lock().unwrap();
             if *p != v {
                 *p = v.clone();
-                return v;
+                return StreamData::More(v);
             }
+        })
+        .map(|s| match s {
+            StreamData::More(x) | StreamData::Last(x) => x,
+            StreamData::Done => unreachable!(),
         });
         or(changes, once(first)).run(ctx)
     })
