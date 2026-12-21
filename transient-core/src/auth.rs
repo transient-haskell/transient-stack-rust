@@ -927,7 +927,7 @@ pub fn auth_management(auth: &Auth) -> Cloud<()> {
     let a = auth.clone();
     let revoke_e = cdo! {
         [a]
-        let id = minput::<String, _>("revokeKey", help_auth(Some("keys"), "Revoke an API key", "The key stops working at once. You can revoke your own keys; only an administrator (scope *) can revoke the keys of others. Needs the scope 'keys'.", &[], &["The id of the key (the 'id' that listKeys shows), not the key itself."]));
+        let id = minput::<String, _>("revokeKey", help_auth(Some("keys"), "Revoke an API key", "The key stops working at once. You can revoke your own keys; only an administrator (scope *) can revoke the keys of others. Needs the scope 'keys'.", &[], &["The id of the key (the 'id' that 'List my API keys' shows), not the key itself."]));
         with_caller(&a, Some("keys"), {
             let a = a.clone();
             move |p| {
@@ -970,7 +970,7 @@ pub fn auth_management(auth: &Auth) -> Cloud<()> {
     let a = auth.clone();
     let create_user_e = cdo! {
         [a]
-        let PostData(n) = minput::<PostData<NewUser>, _>("createUser", help_auth(Some("users"), "Make a user", "Makes a user who can log in with email and password. Needs the scope 'users'. You can only give scopes that you have yourself.", &[("userEmail", "The email of the user. It is the identity of the user and where the codes to recover the password are sent."), ("userPassword", "The first password, at least 10 characters. The user should change it with changePassword."), ("userScopes", "What the user may do, separated by commas, for example: read,keys. role:<name> adds the scopes of a role.")], &[]));
+        let PostData(n) = minput::<PostData<NewUser>, _>("createUser", help_auth(Some("users"), "Make a user", "Makes a user who can log in with email and password. Needs the scope 'users'. You can only give scopes that you have yourself.", &[("userEmail", "The email of the user. It is the identity of the user and where the codes to recover the password are sent."), ("userPassword", "The first password, at least 10 characters. The user should change it with 'Change my password'."), ("userScopes", "What the user may do, separated by commas, for example: read,keys. role:<name> adds the scopes of a role.")], &[]));
         with_caller(&a, Some("users"), {
             let a = a.clone();
             move |p| {
@@ -992,7 +992,7 @@ pub fn auth_management(auth: &Auth) -> Cloud<()> {
     let a = auth.clone();
     let list_sessions_e = cdo! {
         [a]
-        minput::<PostData<String>, _>("listSessions", help_auth(None, "List my sessions", "Shows the browsers where you are logged in: an id and when each session ends. Use the id with closeSession. It needs no data: just press Send.", &[], &[]));
+        minput::<PostData<String>, _>("listSessions", help_auth(None, "List my sessions", "Shows the browsers where you are logged in: an id and when each session ends. Use the id with 'Close one of my sessions'. It needs no data: just press Send.", &[], &[]));
         with_caller(&a, None, {
             let a = a.clone();
             move |p| {
@@ -1004,7 +1004,7 @@ pub fn auth_management(auth: &Auth) -> Cloud<()> {
     let a = auth.clone();
     let close_session_e = cdo! {
         [a]
-        let id = minput::<String, _>("closeSession", help_auth(None, "Close one of my sessions", "Logs out another browser of yours. Closing a session of somebody else is not possible.", &[], &["The id of the session (the 'id' that listSessions shows), or the word 'others' to close all of them except this one."]));
+        let id = minput::<String, _>("closeSession", help_auth(None, "Close one of my sessions", "Logs out another browser of yours. Closing a session of somebody else is not possible.", &[], &["The id of the session (the 'id' that 'List my sessions' shows), or the word 'others' to close all of them except this one."]));
         with_caller(&a, None, {
             let a = a.clone();
             move |p| {
@@ -1029,7 +1029,7 @@ pub fn auth_management(auth: &Auth) -> Cloud<()> {
     let a = auth.clone();
     let rotate_e = cdo! {
         [a]
-        let id = minput::<String, _>("rotateKey", help_auth(Some("keys"), "Replace an API key by a new one", "Makes a new key with the same owner, scopes and expiration, and shows it once. The old key keeps working for 24 hours, so you have time to change the programs that use it, and then it stops. Needs the scope 'keys'.", &[], &["The id of the key to replace (the 'id' that listKeys shows)."]));
+        let id = minput::<String, _>("rotateKey", help_auth(Some("keys"), "Replace an API key by a new one", "Makes a new key with the same owner, scopes and expiration, and shows it once. The old key keeps working for 24 hours, so you have time to change the programs that use it, and then it stops. Needs the scope 'keys'.", &[], &["The id of the key to replace (the 'id' that 'List my API keys' shows)."]));
         with_caller(&a, Some("keys"), {
             let a = a.clone();
             move |p| {
@@ -1050,21 +1050,21 @@ pub fn auth_management(auth: &Auth) -> Cloud<()> {
     let a = auth.clone();
     let request_reset_e = cdo! {
         [a]
-        let who = minput::<String, _>("requestReset", help("I forgot my password", "Starts the recovery of a password. If the email belongs to a user, a message with a code is sent to it (the code lasts 30 minutes, and only one message a minute is sent). The answer is always the same, so nobody can find out which emails are users. Then use resetPassword with the code.", &[], &["The email of the user who forgot the password."]));
+        let who = minput::<String, _>("requestReset", help("I forgot my password", "Starts the recovery of a password. If the email belongs to a user, a message with a code is sent to it (the code lasts 30 minutes, and only one message a minute is sent). The answer is always the same, so nobody can find out which emails are users. Then use 'Set a new password with the code of the message' with the code.", &[], &["The email of the user who forgot the password."]));
         on_all(lift({ let a = a.clone(); move || a.request_reset(&who) }));
         moutput(&"if the email belongs to a user, a message has been sent")
     };
     let a = auth.clone();
     let reset_pw_e = cdo! {
         [a]
-        let PostData(r) = minput::<PostData<ResetRequest>, _>("resetPassword", help("Set a new password with the code of the message", "Sets the password of the user to whom the code was sent. A code works once. All the sessions of that user are closed.", &[("resetCode", "The code of the message that requestReset sent."), ("resetNewPassword", "The new password: at least 10 characters.")], &[]));
+        let PostData(r) = minput::<PostData<ResetRequest>, _>("resetPassword", help("Set a new password with the code of the message", "Sets the password of the user to whom the code was sent. A code works once. All the sessions of that user are closed.", &[("resetCode", "The code of the message that 'I forgot my password' sent."), ("resetNewPassword", "The new password: at least 10 characters.")], &[]));
         let ok = on_all(lift({ let a = a.clone(); move || a.reset_password(&r.reset_code, &r.new_password) }));
         moutput(&if ok { "password changed" } else { "invalid or expired code, or the new password has fewer than 10 characters" })
     };
     let a = auth.clone();
     let enable_totp_e = cdo! {
         [a]
-        minput::<PostData<String>, _>("enableTotp", help_auth(None, "Activate the second factor (step 1)", "Starts the second factor with an authenticator application (Google Authenticator, Aegis, Authy...). The answer is a secret: type it in the application, or open the otpauth link. The second factor is not active until you confirm it with confirmTotp. It needs no data: just press Send.", &[], &[]));
+        minput::<PostData<String>, _>("enableTotp", help_auth(None, "Activate the second factor (step 1)", "Starts the second factor with an authenticator application (Google Authenticator, Aegis, Authy...). The answer is a secret: type it in the application, or open the otpauth link. The second factor is not active until you confirm it with 'Activate the second factor (step 2)'. It needs no data: just press Send.", &[], &[]));
         with_caller(&a, None, {
             let a = a.clone();
             move |p| {
@@ -1169,15 +1169,15 @@ pub fn auth_management(auth: &Auth) -> Cloud<()> {
             moutput(&format!("the password needs at least {MIN_PASSWORD_LENGTH} characters"))
         } else {
             on_all(lift({ let (a, r) = (a.clone(), r.clone()); move || a.sign_up(&r.register_email, &r.register_password) }))
-                .and_then(|_| moutput(&"if the email can be used, a message with a code has been sent to it: use the code in verifyEmail"))
+                .and_then(|_| moutput(&"if the email can be used, a message with a code has been sent to it: use the code in 'Sign up: confirm the email'"))
         }
     };
     let a = auth.clone();
     let verify_email_e = cdo! {
         [a]
-        let code = minput::<String, _>("verifyEmail", help("Sign up: confirm the email", "Finishes the sign-up: the account is made and you can log in with the email and the password you chose. A code works once, for 30 minutes.", &[], &["The code of the message that signUp sent to your email."]));
+        let code = minput::<String, _>("verifyEmail", help("Sign up: confirm the email", "Finishes the sign-up: the account is made and you can log in with the email and the password you chose. A code works once, for 30 minutes.", &[], &["The code of the message that 'Sign up: make an account' sent to your email."]));
         let ok = on_all(lift({ let a = a.clone(); move || a.verify_email(&code) }));
-        moutput(&if ok { "account created: now you can log in with loginPassword" } else { "invalid or expired code" })
+        moutput(&if ok { "account created: now you can log in with 'Log in with email and password'" } else { "invalid or expired code" })
     };
     let endpoints = [
         ("Sign in", login_pw_e), ("Sign in", sign_up_e), ("Sign in", verify_email_e), ("Sign in", request_reset_e), ("Sign in", reset_pw_e),
