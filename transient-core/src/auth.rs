@@ -894,7 +894,7 @@ pub fn auth_management(auth: &Auth) -> Cloud<()> {
         [a]
         let PostData(key) = minput::<PostData<String>, _>("login", secretly(&["body"], help("Log in with an API key", "Exchanges an API key (the long text that starts with cc_) for a browser session. After this call the server recognises this browser for 12 hours and you do not need to send the key again. The answer is 'logged in' or 'invalid key'.", &[("body", "The complete API key, exactly as it was shown when it was created.")], &[])));
         let ok = on_all(or(tdo! { login(&a, &key); lift(|| true) }, lift(|| false)));
-        moutput(&if ok { "logged in" } else { "invalid key" })
+        answer(ok, "logged in", "invalid key", 401)
     };
     let a = auth.clone();
     let logout_e = cdo! {
@@ -949,7 +949,7 @@ pub fn auth_management(auth: &Auth) -> Cloud<()> {
         [a]
         let PostData(c) = minput::<PostData<Credentials>, _>("loginPassword", help("Log in with email and password", "Opens a session for a user. After 5 failed attempts in a row the email is blocked for a while (30 seconds, doubling each time up to 15 minutes), even with the right password. The answer is 'logged in' or 'invalid credentials': it is the same if the email does not exist, the password or the code is wrong, or the email is blocked.", &[("email", "The email of the user."), ("password", "The password of the user."), ("code", "The 6 digits that your authenticator application shows now. Leave it empty if you have not activated the second factor.")], &[]));
         let ok = on_all(or(tdo! { login_password(&a, &c.email, &c.password, c.code.as_deref().unwrap_or("")); lift(|| true) }, lift(|| false)));
-        moutput(&if ok { "logged in" } else { "invalid credentials" })
+        answer(ok, "logged in", "invalid credentials", 401)
     };
     let a = auth.clone();
     let change_pw_e = cdo! {
@@ -963,7 +963,7 @@ pub fn auth_management(auth: &Auth) -> Cloud<()> {
                     let (a, c, p) = (a.clone(), c.clone(), p.clone());
                     lift(move || a.change_password(&p.owner, &c.old_password, &c.new_password, token.as_deref()))
                 }));
-                cbind(done, |ok| moutput(&if ok { "password changed" } else { "wrong password, or the new one has fewer than 10 characters" }))
+                cbind(done, |ok| answer(ok, "password changed", "wrong password, or the new one has fewer than 10 characters", 400))
             }
         })
     };
@@ -982,9 +982,9 @@ pub fn auth_management(auth: &Auth) -> Cloud<()> {
                         a.audit_event(&p.owner, &format!("user created {}", n.user_email));
                         a.create_user(&n.user_email, &n.user_password, &sc)
                     }));
-                    cbind(done, |ok| moutput(&if ok { "user created" } else { "the user exists, or the password has fewer than 10 characters" }))
+                    cbind(done, |ok| answer(ok, "user created", "the user exists, or the password has fewer than 10 characters", 400))
                 } else {
-                    moutput(&"denied")
+                    reply(403, "denied")
                 }
             }
         })
@@ -1042,7 +1042,7 @@ pub fn auth_management(auth: &Auth) -> Cloud<()> {
                     }));
                     cbind(done, |r| moutput(&r))
                 } else {
-                    moutput(&"denied")
+                    reply(403, "denied")
                 }
             }
         })
@@ -1059,7 +1059,7 @@ pub fn auth_management(auth: &Auth) -> Cloud<()> {
         [a]
         let PostData(r) = minput::<PostData<ResetRequest>, _>("resetPassword", help("Set a new password with the code of the message", "Sets the password of the user to whom the code was sent. A code works once. All the sessions of that user are closed.", &[("resetCode", "The code of the message that 'I forgot my password' sent."), ("resetNewPassword", "The new password: at least 10 characters.")], &[]));
         let ok = on_all(lift({ let a = a.clone(); move || a.reset_password(&r.reset_code, &r.new_password) }));
-        moutput(&if ok { "password changed" } else { "invalid or expired code, or the new password has fewer than 10 characters" })
+        answer(ok, "password changed", "invalid or expired code, or the new password has fewer than 10 characters", 400)
     };
     let a = auth.clone();
     let enable_totp_e = cdo! {
@@ -1090,7 +1090,7 @@ pub fn auth_management(auth: &Auth) -> Cloud<()> {
                     }
                     ok
                 }));
-                cbind(done, |ok| moutput(&if ok { "second factor active" } else { "wrong code" }))
+                cbind(done, |ok| answer(ok, "second factor active", "wrong code", 400))
             }
         })
     };
@@ -1103,7 +1103,7 @@ pub fn auth_management(auth: &Auth) -> Cloud<()> {
             move |p| {
                 let (a, c) = (a.clone(), c.clone());
                 let done = on_all(lift(move || a.disable_totp(&p.owner, &c.current_password, &c.auth_code)));
-                cbind(done, |ok| moutput(&if ok { "second factor removed" } else { "wrong password or code" }))
+                cbind(done, |ok| answer(ok, "second factor removed", "wrong password or code", 401))
             }
         })
     };
@@ -1125,7 +1125,7 @@ pub fn auth_management(auth: &Auth) -> Cloud<()> {
                     }));
                     cbind(done, |r| moutput(&r))
                 } else {
-                    moutput(&"denied")
+                    reply(403, "denied")
                 }
             }
         })
@@ -1162,11 +1162,11 @@ pub fn auth_management(auth: &Auth) -> Cloud<()> {
         let open = on_all(lift({ let a = a.clone(); move || a.sign_up_open() }));
         // what is wrong with the data is said; what depends on the accounts that exist is not
         if !open {
-            moutput(&"sign-up is closed: ask an administrator for an account")
+            reply(403, "sign-up is closed: ask an administrator for an account")
         } else if !valid_email(&r.register_email) {
-            moutput(&"that does not look like an email address")
+            reply(400, "that does not look like an email address")
         } else if r.register_password.chars().count() < MIN_PASSWORD_LENGTH {
-            moutput(&format!("the password needs at least {MIN_PASSWORD_LENGTH} characters"))
+            local(tdo! { set_status(400); output(&format!("the password needs at least {MIN_PASSWORD_LENGTH} characters")) })
         } else {
             on_all(lift({ let (a, r) = (a.clone(), r.clone()); move || a.sign_up(&r.register_email, &r.register_password) }))
                 .and_then(|_| moutput(&"if the email can be used, a message with a code has been sent to it: use the code in 'Sign up: confirm the email'"))
@@ -1177,7 +1177,7 @@ pub fn auth_management(auth: &Auth) -> Cloud<()> {
         [a]
         let code = minput::<String, _>("verifyEmail", help("Sign up: confirm the email", "Finishes the sign-up: the account is made and you can log in with the email and the password you chose. A code works once, for 30 minutes.", &[], &["The code of the message that 'Sign up: make an account' sent to your email."]));
         let ok = on_all(lift({ let a = a.clone(); move || a.verify_email(&code) }));
-        moutput(&if ok { "account created: now you can log in with 'Log in with email and password'" } else { "invalid or expired code" })
+        answer(ok, "account created: now you can log in with 'Log in with email and password'", "invalid or expired code", 400)
     };
     let endpoints = [
         ("Sign in", login_pw_e), ("Sign in", sign_up_e), ("Sign in", verify_email_e), ("Sign in", request_reset_e), ("Sign in", reset_pw_e),
@@ -1216,6 +1216,16 @@ pub fn auth_start(extra: &[&str]) -> Cloud<()> {
 }
 
 /// The caller is known and has the scope; if not, the response says so (a stopped branch would leave the browser waiting)
+/// The answer of an operation that can fail: the message of success, or the message of the failure with its HTTP status
+fn answer(ok: bool, good: &'static str, bad: &'static str, status: u16) -> Cloud<()> {
+    if ok { moutput(&good) } else { reply(status, bad) }
+}
+
+/// Answers a message with an HTTP status (`set_status` before the first byte of the response)
+fn reply(status: u16, msg: &'static str) -> Cloud<()> {
+    local(tdo! { set_status(status); output(&msg) })
+}
+
 fn with_caller(auth: &Auth, scope: Option<&str>, k: impl Fn(Principal) -> Cloud<()> + Send + Sync + 'static) -> Cloud<()> {
     let (a, scope) = (auth.clone(), scope.map(String::from));
     let caller = or(
@@ -1230,7 +1240,7 @@ fn with_caller(auth: &Auth, scope: Option<&str>, k: impl Fn(Principal) -> Cloud<
     );
     cbind(on_all(caller), move |mp: Option<Principal>| match mp {
         Some(p) => k(p),
-        None => moutput(&"unauthorized"),
+        None => reply(401, "unauthorized"),
     })
 }
 
@@ -1246,6 +1256,6 @@ fn create_key_for(auth: &Auth, n: NewKey, p: Principal) -> Cloud<()> {
         }));
         cbind(key, |k| moutput(&k))
     } else {
-        moutput(&"denied")
+        reply(403, "denied")
     }
 }

@@ -17,10 +17,11 @@ fn endpoint(auth: &Auth, ident: &'static str, scope: Option<&'static str>) -> Cl
     cdo! {
         minput::<PostData<String>, _>(ident, if scope.is_some() { help_auth(Some("read"), "Reports (example)", "Example endpoint that only works with the scope 'read': try it with a key with and without that scope. It needs no data: just press Send.", &[], &[]) } else { help_auth(None, "Who am I", "Example endpoint. Answers with the owner and the scopes of the key or session that calls it. It needs no data: just press Send.", &[], &[]) });
         let who = on_all(caller.clone());
-        moutput(&match who {
-            Some(p) if scope.map_or(true, |s| p.can(s)) => format!("{ident}: owner {}, scopes {:?}", p.owner, p.scopes),
-            _ => "unauthorized".to_string(),
-        })
+        match who {
+            Some(p) if scope.map_or(true, |s| p.can(s)) => moutput(&format!("{ident}: owner {}, scopes {:?}", p.owner, p.scopes)),
+            Some(_) => local(tdo! { set_status(403); output(&"forbidden") }),
+            None => local(tdo! { set_status(401); output(&"unauthorized") }),
+        }
     }
 }
 

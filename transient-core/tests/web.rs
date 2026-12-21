@@ -587,3 +587,29 @@ fn an_auction_survives_a_restart() {
     assert_eq!(wait_line(&rx, "auction closed."), "auction closed. Winner: bob, product: phone, price: 30");
     let _ = std::fs::remove_dir_all(dir);
 }
+
+/// The status of the response is set by the program until the first byte is written; a stream writes its head when it starts
+#[test]
+fn the_program_sets_the_status_of_the_response() {
+    let dir = tmp("status");
+    let port = free_port();
+    let (_node, rx) = spawn_demo("status_demo", &dir, port, "denied");
+    wait_line(&rx, "READY");
+    let r = get(port, "go/x", None, 800);
+    assert!(r.starts_with("HTTP/1.1 403 Forbidden\r\n"), "{r}");
+    assert!(r.contains("no: x"), "{r}");
+    drop(_node);
+
+    let dir = tmp("status-stream");
+    let port = free_port();
+    let (_node, rx) = spawn_demo("status_demo", &dir, port, "feed");
+    wait_line(&rx, "READY");
+    // 300 ms: the stream has not sent its first message yet, and the client already has the head with the status
+    let early = get(port, "go/x", None, 300);
+    assert!(early.starts_with("HTTP/1.1 202 Accepted\r\n"), "{early}");
+    assert!(!early.contains("first"), "{early}");
+    let all = get(port, "go/y", None, 1800);
+    assert!(all.starts_with("HTTP/1.1 202 Accepted\r\n") && all.contains("first y") && all.contains("second"), "{all}");
+    let _ = std::fs::remove_dir_all(tmp("status"));
+    let _ = std::fs::remove_dir_all(tmp("status-stream"));
+}

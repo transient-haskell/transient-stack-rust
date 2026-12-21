@@ -228,6 +228,18 @@ pub fn set_cookie(name: &str, value_and_params: &str) -> Trans<()> {
     })
 }
 
+/// Sets the status of the response being served (`setStatus`). It counts until the first byte of the response is
+/// written: a stream that has started keeps the status it had. A response that does not call it is a 200
+pub fn set_status(code: u16) -> Trans<()> {
+    Trans::new(move |ctx| {
+        let conn = (*ctx.get::<Connection>()?).clone();
+        if let Some(ConnKind::Http(s)) = &*conn.kind.lock().unwrap() {
+            s.set_status(conn.id, code);
+        }
+        Some(())
+    })
+}
+
 /// A cookie of the request being served (`getCookie`)
 pub fn get_cookie(name: &str) -> Trans<Option<String>> {
     let name = name.to_string();
@@ -448,7 +460,22 @@ where
                 }
             }
         }
-        let read_response = logged(Trans::<ByPath<A>>::new(|_| panic!("minput: insuficient parameters"))).map(|b| b.0);
+        // only read from the log. A request whose data is not an `A` has nothing to read: it is answered with an empty
+        // response and its branch ends
+        let read_response = Trans::new(|ctx| {
+            let s = give_parse_string().run(ctx)?;
+            if !s.starts_with("e/") && !s.starts_with("w/") && from_log::<ByPath<A>>(&s).is_none() {
+                end_with_response_of_request().run(ctx);
+                return None;
+            }
+            logged(Trans::<ByPath<A>>::new(|ctx| {
+                // the log is consumed without a valid request
+                end_with_response_of_request().run(ctx);
+                None
+            }))
+            .run(ctx)
+        })
+        .map(|b: ByPath<A>| b.0);
         // (the names of the variables of the URL are kept: the next input of this session gets `$intx` if it is also an `Int`)
         tdo! {
             [read_response, id_session]
@@ -576,6 +603,7 @@ fn start_stream() -> Trans<()> {
         });
         let Some((sock, request, node)) = http else { return Some(()) };
         streams().lock().unwrap().insert(request);
+        sock.flush_head(request);
         if let Some(node) = node {
             let previous = session_streams().lock().unwrap().insert(node.host, (sock.clone(), request));
             if let Some((sock, previous)) = previous.filter(|(_, previous)| *previous != request) {

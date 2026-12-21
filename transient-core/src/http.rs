@@ -195,14 +195,34 @@ pub(crate) fn chunk(body: &str) -> String {
     format!("{:X}\r\n{body}\n\r\n", body.len() + 1)
 }
 
-/// What is sent when a request is routed to its continuation point: the response is chunked JSON. The headers are left
-/// open, without the blank line that ends them, so that the cookies that the program sets go inside them (`HttpSock`).
-pub(crate) const RESPONSE_HEAD: &str = "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nTransfer-Encoding: chunked\r\n";
+/// The head of the response of a request that is routed to its continuation point: the response is chunked JSON. The
+/// headers are left open, without the blank line that ends them, so that the cookies that the program sets go inside them
+/// (`HttpSock`).
+fn response_head(status: u16) -> String {
+    let reason = match status {
+        200 => "OK",
+        201 => "Created",
+        202 => "Accepted",
+        204 => "No Content",
+        400 => "Bad Request",
+        401 => "Unauthorized",
+        403 => "Forbidden",
+        404 => "Not Found",
+        409 => "Conflict",
+        429 => "Too Many Requests",
+        500 => "Internal Server Error",
+        _ => "Status",
+    };
+    format!("HTTP/1.1 {status} {reason}\r\nContent-Type: application/json\r\nTransfer-Encoding: chunked\r\n")
+}
 
 /// The response that is open in a connection
 struct Response {
     /// the identifier of the `Connection` of its request
     request: usize,
+    /// the status line and the fixed headers are not written until the first byte of the response: until then the program
+    /// can change the status (`set_status`)
+    status: Option<u16>,
     /// the headers are not ended yet: the cookies still fit in them
     head_open: bool,
     /// the client asked to close the connection after the response (`Connection: close`, HTTP/1.0)
@@ -234,9 +254,29 @@ impl HttpSock {
 
     /// Sends the start of the response of a request and leaves its headers open
     pub(crate) fn start_response(&self, request: usize, close: bool) {
-        let mut response = self.response.lock().unwrap();
-        self.write(RESPONSE_HEAD.as_bytes());
-        *response = Some(Response { request, head_open: true, close });
+        *self.response.lock().unwrap() = Some(Response { request, status: Some(200), head_open: true, close });
+    }
+
+    /// Writes the status line and the fixed headers of the response, if they are not written yet
+    fn write_head(&self, r: &mut Response) {
+        if let Some(status) = r.status.take() {
+            self.write(response_head(status).as_bytes());
+        }
+    }
+
+    /// Changes the status of the response of that request. It counts until the first byte of the response is written
+    pub(crate) fn set_status(&self, request: usize, code: u16) {
+        if let Some(r) = self.response.lock().unwrap().as_mut().filter(|r| r.request == request && r.status.is_some()) {
+            r.status = Some(code);
+        }
+    }
+
+    /// Writes the head of the response now, with the status that it has: a stream must not make the client wait for the
+    /// first message to know that the response has started
+    pub(crate) fn flush_head(&self, request: usize) {
+        if let Some(r) = self.response.lock().unwrap().as_mut().filter(|r| r.request == request) {
+            self.write_head(r);
+        }
     }
 
     /// Whether the response of that request is still open
@@ -248,7 +288,8 @@ impl HttpSock {
     /// (`endResponse`). The connection stays open for the next request, unless the client asked to close it.
     pub(crate) fn end_response(&self, request: usize) {
         let mut response = self.response.lock().unwrap();
-        if let Some(r) = response.take_if(|r| r.request == request) {
+        if let Some(mut r) = response.take_if(|r| r.request == request) {
+            self.write_head(&mut r);
             self.write(if r.head_open { b"\r\n0\r\n\r\n" } else { b"0\r\n\r\n" });
             if r.close {
                 self.shutdown();
@@ -268,7 +309,9 @@ impl HttpSock {
     /// Ends the headers of the response of that request (the blank line) if they are open
     pub(crate) fn close_headers(&self, request: usize) {
         let mut response = self.response.lock().unwrap();
-        if response.as_mut().is_some_and(|r| r.request == request && std::mem::take(&mut r.head_open)) {
+        if let Some(r) = response.as_mut().filter(|r| r.request == request && r.head_open) {
+            r.head_open = false;
+            self.write_head(r);
             self.write(b"\r\n");
         }
     }
@@ -278,6 +321,7 @@ impl HttpSock {
     pub(crate) fn send(&self, request: usize, bytes: &str) {
         let mut response = self.response.lock().unwrap();
         if let Some(r) = response.as_mut().filter(|r| r.request == request) {
+            self.write_head(r);
             if !bytes.starts_with("Set-Cookie:") && std::mem::take(&mut r.head_open) {
                 self.write(b"\r\n");
             }
