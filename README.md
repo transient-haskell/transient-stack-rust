@@ -170,6 +170,34 @@ The command does not repeat the options of the program (a `--go` would place the
 
 `on_finish` registers a cleanup action that runs when the computation that owns the resource ends — by success, failure, backtracking, or node restart. It tracks how many threads are using the resource and releases it when the last one finishes. Plain `Drop` is not enough when the computation can migrate across nodes or backtrack; `on_finish` is.
 
+### Debugging: the log is a replayable execution record
+
+A `local` step writes its result to the log. When a program is replayed, the steps that are in the log are **read from it instead of run again**, and only the step that was in flight when the process died runs for real. A failure is reproducible and deterministic: you do not have to guess the input that caused it.
+
+This holds for any program written with `cdo!`, whether it ran on one node or on many. The log of the node that ran it has the whole path, **including the segments that ran on other nodes**: a `run_at` leaves the remote result in the caller's log (`u/10/`), so replaying it in the caller reads that result and does not call the remote node again. **The remote node does not have to exist**: the replay needs the local node and nothing else, not the other node, its address, or its code.
+
+Three ways to debug with it, from the least to the most invasive:
+
+1. **Read the log.** `get_log()` gives the execution record: which step produced which value, in order. It tells you *what* happened.
+2. **Run the step that failed again.** The step in flight is recorded as `e/` and runs again on replay. A `println!` inside it fires. For an uncaught exception, the command above (`--replay`) does exactly this.
+3. **Interleave `on_all` steps.** `on_all` is a step that is *not* logged but **runs in every replay**. Put it between `local` steps to print or check whatever you want, at any point, without changing the log:
+
+```rust
+cdo! {
+    let a = local(lift(|| 1i64));
+    on_all(lift(move || println!("DEBUG: a = {a}")));   // runs in every replay, the log is untouched
+    let b = local(lift(|| 2i64));
+    on_all(lift(move || println!("DEBUG: b = {b}")));
+    conce(a + b)
+}
+```
+
+Run it, take the log (`1/2/`), start a new context with `set_parse_string(&log)` and run the same program: the two `local` steps do not run, the two `DEBUG` lines print, and the result is the same (`transient-core/tests/log.rs`, `cloud_replays_like_trans`, has this round trip).
+
+When the program also calls other nodes, the path is the chain of closures of the local node: each one holds a fragment of the log, and the remote results are in them. For `a`, `run_at(b, ..)`, `m`, `run_at(b, ..)`, `z` the fragments of the caller are `e/"go"/1/e/`, `u/10/`, `u/100/e/` and `u/1000/`. Sent to closure 0 of a node that runs the same program (`get_closure_log_from` and the same message that `--replay` sends), they replay it: the result is the same, no body of a remote step runs, and only the steps after the last fragment run for real. The test `transient-core/tests/replay_remote.rs` does this on a node whose `b` is an address where nothing listens, and it passes; with the last remote fragment removed the replay needs `b` and the result never arrives. A flat concatenation of those fragments fed to `set_parse_string` does not replay across a `run_at`: go through the closures.
+
+Because `on_all` is not logged it never changes the record, and because it runs in every replay you can add as much instrumentation as you need and reproduce the failure until you find the exact spot. `on_all_deep` is the variant that makes a normal function run its body again on replay, for effects that have to be applied again (a `set_data` that must stay set).
+
 ---
 
 ## Transparent Distribution
